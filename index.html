@@ -17,13 +17,8 @@
 <script>
   /* ===================== เวอร์ชันแอป =====================
      เปลี่ยนเลขนี้ทุกครั้งที่ deploy เวอร์ชันใหม่ — แอปที่เปิดค้างไว้จะเห็นแถบ "มีอัปเดตใหม่" */
-  window.GIGFLOW_VERSION = '1.9.2';
+  window.GIGFLOW_VERSION = '1.10.0';
   window.GIGFLOW_BUILD_DATE = '2026-11-30';
-
-  /* ===================== Google Maps (Routes API) =====================
-     ใช้คำนวณเวลาเดินทาง บ้าน → ร้าน และ ร้าน → ร้าน อัตโนมัติ (ดูวิธีสร้าง key ใน SETUP-GOOGLE.md ข้อ 6)
-     เว้นว่างไว้ = ไม่คำนวณอัตโนมัติ (กรอกเวลาเดินทางเอง) */
-  window.GIGFLOW_GOOGLE_MAPS_API_KEY = "";
 
   /* เก็บ event ติดตั้งแอป (Chrome/Android/คอมพิวเตอร์) ไว้ใช้กับปุ่ม "ติดตั้งแอป" ในเมนู */
   window.addEventListener('beforeinstallprompt', function (e) {
@@ -155,9 +150,9 @@ const KEY_THEME = 'gigflow.theme';
 const KEY_SETTINGS = 'gigflow.settings.v1';
 const APP_VERSION = window.GIGFLOW_VERSION || '0.0.0';
 const APP_BUILD_DATE = window.GIGFLOW_BUILD_DATE || '';
-const MAPS_KEY = (window.GIGFLOW_GOOGLE_MAPS_API_KEY || '').trim();
+let ROUTE_KEY = ''; // คีย์ OpenRouteService จากตั้งค่าของผู้ใช้ (App ตั้งค่าให้ทุกครั้งที่ render) — ไม่ฝังในหน้าเว็บ
 const ISSUE_ALERT_DAYS = 2;                         // เตือนงานติดปัญหาเมื่อเหลือ ≤ 2 วัน
-const DEFAULT_SETTINGS = { bands: [], homeMapsUrl: '', packMinutes: 10, setupMinutes: 10, feePresets: [], bandMembers: {}, renewAskedFor: '', trimmedRegular: false, nightRule: false, legTimes: {} };
+const DEFAULT_SETTINGS = { bands: [], homeMapsUrl: '', packMinutes: 10, setupMinutes: 10, feePresets: [], bandMembers: {}, renewAskedFor: '', trimmedRegular: false, nightRule: false, legTimes: {}, orsKey: '' };
 const MAX_FEE_PRESETS = 4;
 /** ประเภทงาน */
 const GIG_TYPES = {
@@ -311,7 +306,7 @@ function normalizeSettings(raw) {
     Object.entries(r.legTimes).slice(0, 300).forEach(([k, v]) => { const n = parseInt(v, 10); if (k.length <= 300 && n >= 0 && n <= 600) legTimes[k] = n; });
   }
   return { bands, homeMapsUrl: String(r.homeMapsUrl || '').trim(), packMinutes: isFinite(pack) ? Math.min(Math.max(pack, 0), 180) : DEFAULT_SETTINGS.packMinutes, setupMinutes: isFinite(setup) ? Math.min(Math.max(setup, 0), 180) : DEFAULT_SETTINGS.setupMinutes, feePresets, bandMembers,
-    renewAskedFor: /^\d{4}-\d{2}$/.test(r.renewAskedFor || '') ? r.renewAskedFor : '', trimmedRegular: !!r.trimmedRegular, nightRule: !!r.nightRule, legTimes };
+    renewAskedFor: /^\d{4}-\d{2}$/.test(r.renewAskedFor || '') ? r.renewAskedFor : '', trimmedRegular: !!r.trimmedRegular, nightRule: !!r.nightRule, legTimes, orsKey: String(r.orsKey || '').trim().slice(0, 500) };
 }
 const loadSettings = () => normalizeSettings(loadJSON(KEY_SETTINGS, DEFAULT_SETTINGS));
 
@@ -653,34 +648,48 @@ function issueCalendarUrl(g) {
   return `https://calendar.google.com/calendar/render?${p.toString()}`;
 }
 
-/* ---------- Google Routes API: เวลาขับรถ ---------- */
+/* ---------- OpenRouteService: เวลาขับรถ (ข้อมูล OpenStreetMap ไม่มีสภาพจราจร) ---------- */
 const routeCache = new Map();
-/** คืนค่านาทีขับรถ (ปัดขึ้น) จาก origin → destination; departAbs = เวลาออกเดินทาง (นาทีสัมบูรณ์) ใช้คิดสภาพจราจรถ้าเป็นอนาคต */
-async function fetchDriveMinutes(origin, destination, departAbs) {
-  if (!MAPS_KEY) throw Object.assign(new Error('no-key'), { code: 'no-key' });
-  const future = departAbs && departAbs > nowAbs() + 2;
-  const key = stableStr({ origin, destination, t: future ? Math.round(departAbs / 30) : 0 });
-  if (routeCache.has(key)) return routeCache.get(key);
-  const body = { origin, destination, travelMode: 'DRIVE', languageCode: 'th', regionCode: 'TH', routingPreference: future ? 'TRAFFIC_AWARE' : 'TRAFFIC_UNAWARE' };
-  if (future) { const p = absToParts(departAbs); const [y, m, d] = p.date.split('-').map(Number); body.departureTime = new Date(y, m - 1, d, p.h, p.m).toISOString(); }
-  const res = await fetch('https://routes.googleapis.com/directions/v2:computeRoutes', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': MAPS_KEY, 'X-Goog-FieldMask': 'routes.duration,routes.distanceMeters' },
-    body: JSON.stringify(body),
-  });
+const ORS = 'https://api.heigit.org'; // api.openrouteservice.org ถูกปิดตั้งแต่ 2026-11
+async function orsGet(url, init) {
+  const res = await fetch(url, { ...init, headers: { Authorization: ROUTE_KEY, 'Content-Type': 'application/json', ...(init && init.headers) } });
   const json = await res.json().catch(() => ({}));
-  if (!res.ok) throw Object.assign(new Error(json?.error?.message || `HTTP ${res.status}`), { code: json?.error?.status || res.status });
-  const r = json.routes && json.routes[0];
-  if (!r || !r.duration) throw Object.assign(new Error('ไม่พบเส้นทาง'), { code: 'no-route' });
-  const out = { minutes: Math.ceil(parseInt(r.duration, 10) / 60), km: Math.round((r.distanceMeters || 0) / 100) / 10, traffic: !!future };
+  if (!res.ok) {
+    const er = json.error;
+    throw Object.assign(new Error((er && er.message) || (typeof er === 'string' ? er : '') || `HTTP ${res.status}`), { code: res.status === 401 || res.status === 403 ? 'bad-key' : res.status === 429 ? 'quota' : (er && er.code === 2010) || (er && er.code === 2009) ? 'no-route' : res.status });
+  }
+  return json;
+}
+/** [lng, lat] ของจุด — ลิงก์ที่มีแต่ชื่อสถานที่ ใช้ค้นหาพิกัดในประเทศไทยก่อน */
+async function toLngLat(w) {
+  if (w.location) return [w.location.latLng.longitude, w.location.latLng.latitude];
+  const k = 'geo:' + w.address;
+  if (routeCache.has(k)) return routeCache.get(k);
+  const j = await orsGet(`${ORS}/pelias/v1/search?${new URLSearchParams({ text: w.address, 'boundary.country': 'TH', size: '1' })}`);
+  const c = j.features && j.features[0] && j.features[0].geometry && j.features[0].geometry.coordinates;
+  if (!c) throw Object.assign(new Error('หาตำแหน่งไม่เจอ'), { code: 'no-place' });
+  routeCache.set(k, c);
+  return c;
+}
+/** คืนค่านาทีขับรถ (ปัดขึ้น) จาก origin → destination (เวลาตอนถนนโล่ง — departAbs ไม่ได้ใช้ เพราะ OpenRouteService ไม่มีข้อมูลจราจร) */
+async function fetchDriveMinutes(origin, destination) {
+  if (!ROUTE_KEY) throw Object.assign(new Error('no-key'), { code: 'no-key' });
+  const key = stableStr({ origin, destination });
+  if (routeCache.has(key)) return routeCache.get(key);
+  const coordinates = [await toLngLat(origin), await toLngLat(destination)];
+  const j = await orsGet(`${ORS}/openrouteservice/v2/directions/driving-car`, { method: 'POST', body: JSON.stringify({ coordinates }) });
+  const sm = j.routes && j.routes[0] && j.routes[0].summary;
+  if (!sm || !(sm.duration >= 0)) throw Object.assign(new Error('ไม่พบเส้นทาง'), { code: 'no-route' });
+  const out = { minutes: Math.ceil(sm.duration / 60), km: Math.round((sm.distance || 0) / 100) / 10, traffic: false };
   routeCache.set(key, out);
   return out;
 }
 function routeErrorText(e) {
-  if (e?.code === 'no-key') return 'ยังไม่ได้ใส่ Google Maps API key — กรอกเวลาเองได้';
-  if (e?.code === 'no-route') return 'Google หาเส้นทางขับรถไม่เจอ — กรอกเวลาเอง';
-  if (e?.code === 'PERMISSION_DENIED' || e?.code === 403) return 'API key ใช้กับ Routes API ไม่ได้ (ตรวจสอบว่าเปิด Routes API และอนุญาตโดเมนนี้)';
-  if (e?.code === 'INVALID_ARGUMENT' || e?.code === 400) return `คำนวณไม่ได้: ${e.message}`;
+  if (e?.code === 'no-key') return 'ยังไม่ได้ใส่คีย์ OpenRouteService (☰ › ตั้งค่าบัญชีผู้ใช้) — กรอกเวลาเองได้';
+  if (e?.code === 'bad-key') return 'คีย์ OpenRouteService ใช้ไม่ได้ — ตรวจสอบคีย์ในตั้งค่า';
+  if (e?.code === 'quota') return 'ใช้โควตาฟรีของวันนี้หมดแล้ว — กรอกเวลาเองได้';
+  if (e?.code === 'no-place') return 'หาตำแหน่งร้านจากชื่อในลิงก์ไม่เจอ — ใส่ Plus Code หรือพิกัดแทน';
+  if (e?.code === 'no-route') return 'หาเส้นทางขับรถไม่เจอ — กรอกเวลาเอง';
   return 'คำนวณเวลาเดินทางไม่สำเร็จ (ออฟไลน์?) — กรอกเวลาเองได้';
 }
 
@@ -2112,7 +2121,7 @@ function GigForm({ mode, initial, gigs, profiles, bands, settings = DEFAULT_SETT
     const dest = routeTargetFromUrl(f.mapsUrl, ref);
     const nx = neighbors.next;
     const nxDest = nx ? routeTargetFromUrl(nx.mapsUrl, ref) : null;
-    if (dest && nxDest && MAPS_KEY) {
+    if (dest && nxDest && ROUTE_KEY) {
       fetchDriveMinutes(dest, nxDest, gigRange(nx)[0] - 60)
         .then((r) => { if (id === runId.current) setNextLeg({ gigId: nx.id, minutes: r.minutes, need: r.minutes + settings.packMinutes, text: `ไป ${nx.venueName} ขับรถ ${r.minutes} นาที + เผื่อเก็บของ ${settings.packMinutes} นาที` }); })
         .catch(() => { if (id === runId.current) setNextLeg(null); });
@@ -2126,16 +2135,16 @@ function GigForm({ mode, initial, gigs, profiles, bands, settings = DEFAULT_SETT
       origin = homeTarget(settings); from = 'บ้าน';
       if (!origin) { setTravelInfo({ state: 'manual', text: 'ยังไม่ได้ตั้งตำแหน่งบ้าน — ตั้งได้ที่เมนู ☰ › ตั้งค่าบัญชี' }); return; }
     }
-    if (!MAPS_KEY) { setTravelInfo({ state: 'manual', text: routeErrorText({ code: 'no-key' }) }); return; }
+    if (!ROUTE_KEY) { setTravelInfo({ state: 'manual', text: routeErrorText({ code: 'no-key' }) }); return; }
     if (!force && manualTravel.current) return;
-    setTravelInfo({ state: 'loading', text: `กำลังคำนวณเวลาเดินทางจาก${from}…` });
+    setTravelInfo({ state: 'loading', text: `กำลังคำนวณเวลาเดินทางจาก ${from}…` });
     const startAbs = isValidDate(f.date) && isValidTime(f.startTime) ? gigRange({ date: f.date, startTime: f.startTime, endTime })[0] : 0;
     fetchDriveMinutes(origin, dest, startAbs ? startAbs - 60 : 0)
       .then((r) => {
         if (id !== runId.current) return;
         manualTravel.current = false;
         setF((p) => ({ ...p, travelMinutes: String(r.minutes + settings.packMinutes), driveMinutes: r.minutes }));
-        setTravelInfo({ state: 'ok', text: `ขับรถจาก${from} ${r.minutes} นาที (${r.km} กม.${r.traffic ? ' · คิดสภาพจราจร' : ''}) + เผื่อเก็บของ ${settings.packMinutes} นาที` });
+        setTravelInfo({ state: 'ok', text: `ขับรถจาก ${from} ${r.minutes} นาที (${r.km} กม.${r.traffic ? ' · คิดสภาพจราจร' : ''}) + เผื่อเก็บของ ${settings.packMinutes} นาที` });
       })
       .catch((e) => { if (id === runId.current) setTravelInfo({ state: 'error', text: routeErrorText(e) }); });
   }, [f.venueName, f.mapsUrl, f.date, f.startTime, endTime, neighbors, settings]);
@@ -2791,7 +2800,7 @@ function useInstall() {
   };
 }
 /** วิธีตั้งค่าล็อกอิน Google + เก็บข้อมูลใน Google Drive (ย่อจาก SETUP-GOOGLE.md) */
-function GoogleSetupSheet({ onClose, toast, mapsOnly = false }) {
+function GoogleSetupSheet({ onClose, toast }) {
   const origin = /^https?:/.test(location.origin) ? location.origin : 'https://โดเมนของคุณ';
   const copy = async (t) => toast((await copyText(t)) ? `คัดลอก “${t}” แล้ว` : 'คัดลอกไม่ได้', 'content_copy');
   const Code = ({ children }) => <button type="button" onClick={() => copy(children)} className="inline-flex items-center gap-1 px-1.5 py-[1px] rounded-md bg-[#767680]/[0.12] font-mono text-[13px] break-all text-left">{children}<Icon name="content_copy" size={13} className="text-[#8E8E93] shrink-0" /></button>;
@@ -2822,26 +2831,6 @@ function GoogleSetupSheet({ onClose, toast, mapsOnly = false }) {
     ['“ต้องติ๊กอนุญาตให้ GigFlow เก็บข้อมูล…”', 'ตอนล็อกอินไม่ได้ติ๊กช่อง Google Drive — ล็อกอินใหม่แล้วติ๊ก'],
     ['กดล็อกอินแล้วไม่มีอะไรเกิดขึ้น', 'เบราว์เซอร์บล็อกป๊อปอัป — อนุญาตป๊อปอัปให้เว็บนี้'],
   ];
-  const mapsSteps = [
-    ['เปิดโปรเจกต์ใน Google Cloud', <>เข้า <Link href="https://console.cloud.google.com">console.cloud.google.com</Link> › เลือกโปรเจกต์ <b>GigFlow</b> (ใช้โปรเจกต์เดียวกับล็อกอิน หรือสร้างใหม่: เมนูเลือกโปรเจกต์ › <b>New project</b>)</>],
-    ['ผูกบัญชีชำระเงิน (Billing)', <>เมนู <b>Billing</b> › <b>Link a billing account</b> › เพิ่มบัตร — Google Maps บังคับผูกบัตร แต่การใช้ส่วนตัวมักอยู่ในโควตาฟรีรายเดือน ไม่โดนเก็บเงิน</>],
-    ['ตั้งเตือนงบ (กันค่าใช้จ่ายเกิน)', <><b>Billing › Budgets & alerts › Create budget</b> › ตั้งงบ เช่น <Code>100</Code> บาท › ให้ส่งอีเมลเตือนที่ 50% / 90% / 100%</>],
-    ['เปิด Routes API', <><b>APIs & Services › Library</b> › ค้นหา <b>Routes API</b> › กด <b>Enable</b> (ไม่ใช่ Directions API ตัวเก่า)</>],
-    ['สร้าง API key', <><b>APIs & Services › Credentials › Create credentials › API key</b> › คัดลอกคีย์ (ขึ้นต้น <span className="font-mono text-[13px]">AIza</span>)</>],
-    ['จำกัดคีย์ให้ใช้ได้แค่แอปนี้', <>กดชื่อคีย์เพื่อแก้ไข
-      <ul className="list-disc pl-5 mt-1 space-y-1">
-        <li><b>Application restrictions:</b> เลือก <b>Websites</b> › Add › <Code>{origin + '/*'}</Code></li>
-        <li><b>API restrictions:</b> เลือก <b>Restrict key</b> › ติ๊ก <b>Routes API</b> อย่างเดียว</li>
-        <li>กด <b>Save</b> (มีผลภายในประมาณ 5 นาที)</li>
-      </ul></>],
-    ['ใส่คีย์ในแอป', <>เปิดไฟล์ <b>index.html</b> หาบรรทัด <span className="font-mono text-[13px]">GIGFLOW_GOOGLE_MAPS_API_KEY = ""</span> แล้ววางคีย์ไว้ในเครื่องหมายคำพูด › ขึ้นเว็บใหม่ (ลากโฟลเดอร์ไป Netlify อีกครั้ง หรือ firebase deploy)</>],
-    ['ตั้งตำแหน่งบ้าน + พิกัดร้าน', <>☰ › ตั้งค่าบัญชีผู้ใช้ › <b>ตำแหน่งบ้าน</b> วางลิงก์ Google Maps หรือพิกัด · แต่ละร้านต้องมีลิงก์/Plus Code ในช่องโลเคชั่น — เปิดแอปใหม่ แล้วเวลาเดินทางระหว่างร้านในตารางงานจะเปลี่ยนจาก “กรอกเอง” เป็นเวลาจาก Google ให้เอง</>],
-  ];
-  const mapsFaq = [
-    ['ยังขึ้น “(จากเวลาที่กรอกเอง)”', 'ร้านใดร้านหนึ่งยังไม่มีพิกัด/ลิงก์ Google Maps ที่อ่านได้ หรือคีย์ยังไม่ใส่ใน index.html ที่ขึ้นเว็บไว้'],
-    ['“API key ใช้กับ Routes API ไม่ได้”', 'ยังไม่ได้ Enable Routes API (ขั้นที่ 4) หรือโดเมนในขั้นที่ 6 ไม่ตรงกับที่เปิดแอป'],
-    ['กลัวโดนเก็บเงิน', 'ตั้ง Budget alert ในขั้นที่ 3 ไว้ และจำกัดคีย์ตามขั้นที่ 6 คนอื่นจะเอาคีย์ไปใช้ไม่ได้'],
-  ];
   const StepList = ({ items }) => (
     <div className="mx-4 rounded-[12px] bg-white dark:bg-[#2C2C2E] overflow-hidden divide-y divide-black/[0.08] dark:divide-white/[0.1]">
       {items.map(([title, body], i) => (
@@ -2856,20 +2845,17 @@ function GoogleSetupSheet({ onClose, toast, mapsOnly = false }) {
     <Sheet onClose={onClose} full z={70}>
       <div className="pt-4 px-2 flex items-center justify-between shrink-0">
         <span className="w-[72px]" />
-        <div className="text-[17px] font-semibold">{mapsOnly ? 'เวลาเดินทางจาก Google Maps' : 'ตั้งค่าล็อกอินด้วย Google'}</div>
+        <div className="text-[17px] font-semibold">ตั้งค่าล็อกอินด้วย Google</div>
         <button onClick={onClose} className="h-10 px-3 w-[72px] text-[17px] font-semibold text-[#5856D6] dark:text-[#A5A3FF]">เสร็จ</button>
       </div>
       <div className="overflow-y-auto no-scrollbar sheet-pad">
-        {!mapsOnly && <>
+        <>
           <div className="px-5 pt-2 pb-3 text-[14px] text-[#8E8E93] leading-snug">ทำครั้งเดียว ประมาณ 10–15 นาที ฟรี ไม่ต้องสร้างฐานข้อมูล — ข้อมูลของแต่ละคนเก็บใน Google Drive ของคนนั้นเอง (โฟลเดอร์ซ่อน คนอื่นมองไม่เห็น) และใช้หลายเครื่องได้ · ทำบนคอมพิวเตอร์จะสะดวกกว่า</div>
           <StepList items={steps} />
-        </>}
-        <GroupLabel>{mapsOnly ? 'ทำครั้งเดียว ประมาณ 10 นาที' : 'ไม่บังคับ: เวลาเดินทางจาก Google Maps'}</GroupLabel>
-        <div className="px-5 pb-2 text-[13px] text-[#8E8E93] leading-snug">ถ้าใส่คีย์นี้ แอปจะดึงเวลาขับรถจาก Google Maps ให้เอง ทั้งบ้าน → ร้าน และร้าน → ร้าน (ร้านต้องมีพิกัด/ลิงก์ Google Maps) · ถ้าไม่ใส่ ต้องกรอกเวลาเดินทางเอง</div>
-        <StepList items={mapsSteps} />
+        </>
         <GroupLabel>ปัญหาที่พบบ่อย</GroupLabel>
         <div className="mx-4 rounded-[12px] bg-white dark:bg-[#2C2C2E] overflow-hidden divide-y divide-black/[0.08] dark:divide-white/[0.1]">
-          {(mapsOnly ? mapsFaq : [...faq, ...mapsFaq]).map(([q, a]) => <div key={q} className="px-4 py-2.5"><div className="text-[14px] font-semibold">{q}</div><div className="text-[13px] text-[#8E8E93] leading-snug">{a}</div></div>)}
+          {faq.map(([q, a]) => <div key={q} className="px-4 py-2.5"><div className="text-[14px] font-semibold">{q}</div><div className="text-[13px] text-[#8E8E93] leading-snug">{a}</div></div>)}
         </div>
         <div className="px-5 pt-3 text-[12px] text-[#8E8E93]">คู่มือฉบับเต็มอยู่ในไฟล์ SETUP-GOOGLE.md ในโฟลเดอร์แอป</div>
       </div>
@@ -3063,12 +3049,15 @@ function SettingsSheet({ settings, presets = {}, profiles = {}, onEditVenue = ()
           ))}
         </div>
 
-        <GroupLabel>Google Maps</GroupLabel>
-        <div className="mx-4 rounded-[12px] bg-white dark:bg-[#2C2C2E] px-4 py-3 text-[13px] leading-snug flex gap-2">
-          {MAPS_KEY
-            ? <><Icon name="check_circle" fill size={18} className="text-[#34C759] shrink-0" /><span>เชื่อม Google Maps (Routes API) แล้ว — คำนวณเวลาเดินทางอัตโนมัติเมื่อเลือกร้านที่ลิงก์มีพิกัดหรือชื่อสถานที่</span></>
-            : <><Icon name="info" size={18} className="text-[#FF9500] shrink-0" /><span className="text-[#8E8E93]">ยังไม่ได้ใส่ Google Maps API key ในแอป จึงยังคำนวณเวลาเดินทางอัตโนมัติไม่ได้ (ดู SETUP-GOOGLE.md ข้อ 6)</span></>}
+        <GroupLabel>เวลาเดินทางอัตโนมัติ (OpenRouteService)</GroupLabel>
+        <div className="mx-4 rounded-[12px] bg-white dark:bg-[#2C2C2E] overflow-hidden">
+          <div className="flex items-center gap-2 px-4 min-h-[44px]">
+            <Icon name="key" size={18} className="text-[#8E8E93] shrink-0" />
+            <input value={d.orsKey || ''} autoCapitalize="off" autoCorrect="off" autoComplete="off" spellCheck={false} onChange={(e) => setD((p) => ({ ...p, orsKey: e.target.value }))} placeholder="วางคีย์ OpenRouteService" className="flex-1 min-w-0 bg-transparent outline-none text-[15px] font-mono placeholder:font-sans placeholder:text-[#C7C7CC] dark:placeholder:text-[#5A5A5E]" />
+            {d.orsKey && <button onClick={() => setD((p) => ({ ...p, orsKey: '' }))} aria-label="ล้างคีย์"><Icon name="cancel" fill size={18} className="text-[#C7C7CC]" /></button>}
+          </div>
         </div>
+        <div className="px-5 pt-2 text-[12.5px] text-[#8E8E93] leading-snug">ฟรี ไม่ต้องใช้บัตร · คำนวณได้วันละ 2,000 ครั้ง · <b>เป็นเวลาตอนถนนโล่ง ไม่รวมรถติด</b> ช่วงเย็นควรเผื่อเพิ่ม<br />วิธีขอคีย์: สมัครที่ <a href="https://account.heigit.org" target="_blank" rel="noopener noreferrer" className="text-[#007AFF] dark:text-[#0A84FF] font-semibold">account.heigit.org</a> (ผู้ให้บริการ OpenRouteService) › ยืนยันอีเมล › ล็อกอิน › สร้าง API key แผน Standard (ฟรี) › คัดลอกคีย์มาวางที่นี่ · คีย์เก็บในบัญชีของคุณ ไม่อยู่ในหน้าเว็บ</div>
       </div>
     </Sheet>
   );
@@ -3521,7 +3510,7 @@ function App({ user = null, onSignedOut = () => {} }) {
 
   /* ---------- บันทึกตั้งค่า + แมพของร้าน (อัปเดตงานที่ยังไม่ถึง และคำนวณเวลาเดินทางใหม่) ---------- */
   const recalcTravel = async (allGigs, ids, st) => {
-    if (!MAPS_KEY || !ids.length) return { done: 0, failed: 0, skipped: ids.length };
+    if (!ROUTE_KEY || !ids.length) return { done: 0, failed: 0, skipped: ids.length };
     const ref = homeLatLng(st);
     const byId = new Map(allGigs.map((g) => [g.id, g]));
     const upd = {};
@@ -3541,13 +3530,14 @@ function App({ user = null, onSignedOut = () => {} }) {
     }
     return { done: Object.keys(upd).length, failed, skipped: Math.max(0, ids.length - 60) };
   };
+  ROUTE_KEY = settings.orsKey || '';
   const setLegTime = (key, minutes) => setSettings((s) => { const legTimes = { ...(s.legTimes || {}) }; if (minutes === null) delete legTimes[key]; else legTimes[key] = minutes; return { ...s, legTimes }; });
   const saveSettings = (newSettings) => { setSettings(newSettings); setSettingsOpen(false); toast('บันทึกการตั้งค่าแล้ว'); };
 
   /* ---------- เติมเวลาขับรถจาก Google ให้ช่วงต่อร้านที่ยังเป็นเวลากรอกเอง (รวมงานที่บันทึกไว้ก่อนมีคีย์) ---------- */
   const legTried = useRef(new Set()); // ลองคู่ละครั้งต่อการเปิดแอป กันยิง API ซ้ำเมื่อหาเส้นทางไม่เจอ
   useEffect(() => {
-    if (!MAPS_KEY) return;
+    if (!ROUTE_KEY) return;
     const t = setTimeout(async () => {
       const ref = homeLatLng(settings);
       const todo = [];
@@ -3598,7 +3588,7 @@ function App({ user = null, onSignedOut = () => {} }) {
       setGigs(next);
       setVenueEdit(null);
       const future = next.filter((g) => ids.has(g.id) && ACTIVE.has(g.status) && gigRange(g)[1] > nowAbs()).map((g) => g.id);
-      if ((x.mapChanged || x.typeChanged) && future.length && MAPS_KEY) {
+      if ((x.mapChanged || x.typeChanged) && future.length && ROUTE_KEY) {
         toast(`บันทึกแล้ว · กำลังคำนวณเวลาเดินทาง ${future.length} งาน…`, 'progress_activity');
         const r = await recalcTravel(next, future, settings);
         toast(`อัปเดต ${ids.size} งาน · คำนวณเวลาเดินทางใหม่ ${r.done} งาน${r.failed ? ` (ไม่สำเร็จ ${r.failed})` : ''}`, r.failed ? 'error' : 'check_circle');
@@ -3975,7 +3965,7 @@ function App({ user = null, onSignedOut = () => {} }) {
       )}
       {settingsOpen && <SettingsSheet settings={settings} presets={presets} profiles={profiles} onEditVenue={setVenueEdit} onClose={() => setSettingsOpen(false)} onSave={saveSettings} />}
       {installOpen && <InstallSheet install={install} onClose={() => setInstallOpen(false)} />}
-      {googleSetupOpen && <GoogleSetupSheet mapsOnly={googleSetupOpen === 'maps'} onClose={() => setGoogleSetupOpen(false)} toast={toast} />}
+      {googleSetupOpen && <GoogleSetupSheet onClose={() => setGoogleSetupOpen(false)} toast={toast} />}
       {detailGig && <GigDetail gig={detailGig} profile={profiles[detailGig.venueName]} now={now} onClose={() => setDetailId(null)} onEdit={() => openEdit(detailGig)} onCopy={() => openCopy(detailGig)} onCloseJob={(g) => setCloseJobId(g.id)} onCancel={cancelGig} onRestore={restoreGig} onResolve={resolveIssue} />}
       {sheet && <GigForm key={sheet.key} mode={sheet.mode} initial={sheet.gig} gigs={gigs} profiles={profiles} bands={bands} settings={settings} onUpdateSettings={(patch) => setSettings((st) => normalizeSettings({ ...st, ...patch }))} onClose={() => setSheet(null)} onSave={handleSave} onDelete={handleDelete} toast={toast} />}
       {closeJobGig && <CloseJobSheet gig={closeJobGig} onClose={() => setCloseJobId(null)} onSave={saveCloseJob} />}
