@@ -17,7 +17,7 @@
 <script>
   /* ===================== เวอร์ชันแอป =====================
      เปลี่ยนเลขนี้ทุกครั้งที่ deploy เวอร์ชันใหม่ — แอปที่เปิดค้างไว้จะเห็นแถบ "มีอัปเดตใหม่" */
-  window.GIGFLOW_VERSION = '1.10.0';
+  window.GIGFLOW_VERSION = '1.11.0';
   window.GIGFLOW_BUILD_DATE = '2026-11-30';
 
   /* เก็บ event ติดตั้งแอป (Chrome/Android/คอมพิวเตอร์) ไว้ใช้กับปุ่ม "ติดตั้งแอป" ในเมนู */
@@ -274,7 +274,8 @@ function normalizeGig(raw) {
     mapsUrl: isMapRef(raw.mapsUrl) ? String(raw.mapsUrl).trim() : '',
     travelMinutes: raw.travelMinutes === undefined || raw.travelMinutes === null || raw.travelMinutes === '' ? 30 : parseIntSafe(raw.travelMinutes, 30),
     notes: String(raw.notes || ''),
-    driveMinutes: raw.driveMinutes === null || raw.driveMinutes === undefined || raw.driveMinutes === '' ? null : parseIntSafe(raw.driveMinutes, null), // เวลาขับรถล้วนจาก Routes API (null = ไม่รู้)
+    driveMinutes: raw.driveMinutes === null || raw.driveMinutes === undefined || raw.driveMinutes === '' ? null : parseIntSafe(raw.driveMinutes, null), // เวลาขับรถล้วนที่คำนวณได้ (null = ไม่รู้)
+    driveSig: typeof raw.driveSig === 'string' ? raw.driveSig.slice(0, 1200) : '', // คำนวณจากจุดไหน→ไหน (เปลี่ยน = คำนวณใหม่)
     tips: parseMoney(raw.tips),
     isPaid: !!raw.isPaid,
     jobClosed: !!raw.jobClosed,                                          // กดปิดจ๊อบแล้ว
@@ -515,12 +516,32 @@ function LegRow({ leg, st, className = '', onSetDrive }) {
       <Icon name="directions_car" size={16} className="mt-[1px] shrink-0" />
       <div className="flex-1 min-w-0">
         <span className="font-semibold">{S.label}</span>
+        <span className="font-semibold text-[#5856D6] dark:text-[#A5A3FF]"> · ออกจาก {leg.prev.venueName} ก่อน {absToTime(gigRange(leg.next)[0] - st.setupMinutes - leg.drive)}</span>
         <span className="text-[#8E8E93]"> · ขับรถ {leg.drive} นาที{leg.auto ? '' : ' (กรอกเอง)'} + เก็บของ {st.packMinutes} + เซ็ตอัพ {st.setupMinutes} = {leg.need} นาที · มีเวลา {leg.gap} นาที{spare >= 0 ? ` (เหลือ ${spare})` : ` (ขาด ${-spare})`}</span>
         <div className="flex gap-2 mt-1">
           <a href={mapsDirUrl(leg.prev, leg.next)} target="_blank" rel="noopener noreferrer" className="h-7 px-2.5 rounded-full bg-[#767680]/[0.12] text-[#007AFF] dark:text-[#0A84FF] font-semibold inline-flex items-center gap-1"><Icon name="map" size={14} />ดูใน Google Maps</a>
           {onSetDrive && <button type="button" onClick={askDrive} className="h-7 px-2.5 rounded-full bg-[#767680]/[0.12] text-[#007AFF] dark:text-[#0A84FF] font-semibold inline-flex items-center gap-1"><Icon name="edit" size={14} />ใส่เวลาขับ</button>}
         </div>
       </div>
+    </div>
+  );
+}
+
+/** เวลาที่ต้องออก = เริ่มงาน − เซ็ตอัพ − ขับรถ · ร้านแรกของคืนออกจากบ้าน ร้านถัดไปออกจากร้านก่อนหน้า */
+function leaveInfo(g, gigs, st = DEFAULT_SETTINGS) {
+  if (!ACTIVE.has(g.status)) return null;
+  const prev = findPrevGig(g, gigs);
+  const l = prev ? legInfo(prev, g, st) : null;
+  const drive = l ? l.drive : (g.driveMinutes ?? Math.max(0, (Number(g.travelMinutes) || 0) - st.packMinutes));
+  const auto = l ? l.auto : g.driveMinutes !== null && g.driveMinutes !== undefined;
+  return { from: prev ? prev.venueName : 'บ้าน', home: !prev, drive, auto, at: gigRange(g)[0] - st.setupMinutes - drive };
+}
+const leaveText = (x) => `ออกจาก${x.home ? 'บ้าน' : ` ${x.from} `}ก่อน ${absToTime(x.at)}`;
+function LeaveHomeRow({ info, st }) {
+  return (
+    <div className="flex items-center gap-2 px-4 pt-2 pb-1.5 text-[12px] leading-snug text-[#5856D6] dark:text-[#A5A3FF]">
+      <Icon name="home" size={16} className="shrink-0" />
+      <span><b>{leaveText(info)}</b><span className="text-[#8E8E93]"> · ขับรถ {info.drive} นาที{info.auto ? '' : ' (กรอกเอง)'} + เซ็ตอัพ {st.setupMinutes}</span></span>
     </div>
   );
 }
@@ -1404,12 +1425,12 @@ function EmptyState({ icon, title, text, children }) {
 /* =====================================================================
    HOME
    ===================================================================== */
-function TodayWidget({ gigs, now, onEdit, onAdd, onDemo }) {
+function TodayWidget({ gigs, now, onEdit, onAdd, onDemo, settings = DEFAULT_SETTINGS }) {
   const today = todayStr();
   const yest = addDays(today, -1);
   const active = gigs.filter((g) => g.status !== 'cancelled');
   let day = null;
-  if (active.some((g) => g.date === yest && gigRange(g)[1] > now)) day = yest;      // งานกะดึกเมื่อคืนยังเล่นอยู่
+  if (active.some((g) => g.date === yest && gigRange(g)[1] > now - 180)) day = yest; // งานกะดึกเมื่อคืนยังเล่นอยู่ หรือเพิ่งจบไม่เกิน 3 ชม. (ให้กดนำทางกลับบ้านได้)
   else if (active.some((g) => g.date === today)) day = today;
   else day = active.filter((g) => g.date > today).sort(cmpGig)[0]?.date || null;
 
@@ -1433,14 +1454,16 @@ function TodayWidget({ gigs, now, onEdit, onAdd, onDemo }) {
   const multi = dayGigs.length > 1;
 
   // นำทางจากตำแหน่งปัจจุบันไปร้านที่กำลังจะเล่น (focus = งานแรกที่ยังไม่จบ → งานที่เล่นแล้วถูกข้ามไปเอง)
-  const navUrl = mapsDirUrl(null, focus);
+  // เล่นร้านสุดท้ายจบแล้ว → นำทางกลับบ้าน (ถ้าตั้งตำแหน่งบ้านไว้)
+  const goHome = isNowDay && now >= gigRange(dayGigs[dayGigs.length - 1])[1] && !!settings.homeMapsUrl.trim();
+  const navUrl = !goHome ? mapsDirUrl(null, focus) : isShortMapsLink(settings.homeMapsUrl) ? settings.homeMapsUrl.trim() : mapsDirUrl(null, { venueName: 'บ้าน', mapsUrl: settings.homeMapsUrl });
+  const focusLeave = leaveInfo(focus, gigs, settings);
 
   let countdown;
   if (now >= fe) countdown = 'เล่นจบแล้ว';
   else if (now >= fs) countdown = `กำลังเล่น · เหลืออีก ${fmtDur(fe - now)}`;
   else if (fs - now < 24 * 60) countdown = `เริ่มในอีก ${fmtDur(fs - now)}`;
   else countdown = `อีก ${dayNum(day) - dayNum(today)} วัน`;
-  const leaveAt = absToTime(fs - (focus.travelMinutes || 0));
   const header = day === today ? 'งานคืนนี้' : day === yest ? 'งานกะดึก (เมื่อคืน)' : `งานถัดไป · ${relDay(day)}`;
 
   return (
@@ -1466,7 +1489,7 @@ function TodayWidget({ gigs, now, onEdit, onAdd, onDemo }) {
               <span className="w-1.5 h-1.5 rounded-full" style={{ background: STATUS[focus.status].color }} />{STATUS[focus.status].label}
             </span>
             <span className="text-[12px] text-white/75 flex items-center gap-1"><Icon name="timer" size={14} />{countdown}</span>
-            {now < fs && focus.travelMinutes > 0 && <span className="text-[12px] text-white/75 flex items-center gap-1"><Icon name="directions_car" size={14} />ออกก่อน {leaveAt}</span>}
+            {focusLeave && now < fs && <span className="text-[12px] font-semibold text-[#FFD60A] flex items-center gap-1"><Icon name="directions_car" size={14} />{leaveText(focusLeave)}</span>}
           </div>
         </button>
 
@@ -1482,7 +1505,7 @@ function TodayWidget({ gigs, now, onEdit, onAdd, onDemo }) {
                     : <span className="w-5 h-5 rounded-full text-[11px] font-bold flex items-center justify-center" style={{ background: STATUS[g.status].color, color: g.status === 'pending' ? '#000' : '#fff' }}>{i + 1}</span>}
                   <button onClick={() => onEdit(g)} className="flex-1 min-w-0 text-left">
                     <div className="text-[14px] font-semibold truncate">{g.venueName}{done && <span className="ml-1.5 text-[11px] font-semibold text-white/80">· เล่นแล้ว</span>}</div>
-                    <div className="text-[12px] text-white/65 tnum">{g.startTime}–{g.endTime}{i > 0 && ` · ห่างจากงานก่อน ${fmtDur(gs - gigRange(dayGigs[i - 1])[1])}`}</div>
+                    <div className="text-[12px] text-white/65 tnum">{g.startTime}–{g.endTime}{i > 0 && ` · ห่างจากงานก่อน ${fmtDur(gs - gigRange(dayGigs[i - 1])[1])}`}{!done && (() => { const x = leaveInfo(g, gigs, settings); return x ? <span className="text-[#FFD60A]"> · ออกก่อน {absToTime(x.at)}</span> : null; })()}</div>
                   </button>
                   <button aria-label="นำทางช่วงนี้" onClick={() => openUrl(i === 0 ? mapsPlaceUrl(g) : mapsDirUrl(dayGigs[i - 1], g))} className="w-8 h-8 rounded-full bg-white/10 flex items-center justify-center active:bg-white/20"><Icon name={i === 0 ? 'location_on' : 'alt_route'} size={18} /></button>
                   <button aria-label="ลงปฏิทิน" onClick={() => openUrl(calendarUrl(g))} className="w-8 h-8 rounded-full bg-white/10 flex items-center justify-center active:bg-white/20"><Icon name="calendar_add_on" size={18} /></button>
@@ -1495,7 +1518,7 @@ function TodayWidget({ gigs, now, onEdit, onAdd, onDemo }) {
       <div className="grid grid-cols-2 gap-2.5 px-5 pb-5">
         <button onClick={() => openUrl(navUrl)} className="h-[54px] rounded-[16px] bg-white text-[#1E1B4B] font-semibold flex flex-col items-center justify-center leading-tight active:scale-[0.98] transition-transform px-2">
           <span className="flex items-center gap-1.5 text-[15px]"><Icon name="near_me" fill size={20} />นำทาง</span>
-          <span className="text-[11px] font-medium text-[#1E1B4B]/60 truncate max-w-full">ไป {focus.venueName}</span>
+          <span className="text-[11px] font-medium text-[#1E1B4B]/60 truncate max-w-full">{goHome ? 'กลับบ้าน' : `ไป ${focus.venueName}`}</span>
         </button>
         <button onClick={() => openUrl(calendarUrl(focus))} className="h-[54px] rounded-[16px] bg-white/15 text-white font-semibold flex flex-col items-center justify-center leading-tight active:scale-[0.98] transition-transform backdrop-blur">
           <span className="flex items-center gap-1.5 text-[15px]"><Icon name="event" size={20} />ลงปฏิทิน</span>
@@ -1577,7 +1600,7 @@ function IssueAlerts({ gigs, now, onResolve, onEdit }) {
   );
 }
 
-function HomeView({ gigs, now, theme, setTheme, onAdd, onEdit, onDemo, goTab, user, sync, onAccount, onResolveIssue }) {
+function HomeView({ gigs, now, theme, setTheme, onAdd, onEdit, onDemo, goTab, user, sync, onAccount, onResolveIssue, settings = DEFAULT_SETTINGS }) {
   const today = todayStr();
   const upcoming = gigs.filter((g) => g.status !== 'cancelled' && gigRange(g)[1] > now && g.date !== today).sort(cmpGig).slice(0, 6);
   const hour = new Date().getHours();
@@ -1593,7 +1616,7 @@ function HomeView({ gigs, now, theme, setTheme, onAdd, onEdit, onDemo, goTab, us
         {user && <SyncBadge state={sync.state} dirty={sync.dirty} onClick={() => sync.syncNow(true)} />}
       </div>
       <IssueAlerts gigs={gigs} now={now} onResolve={onResolveIssue} onEdit={onEdit} />
-      <TodayWidget gigs={gigs} now={now} onEdit={onEdit} onAdd={onAdd} onDemo={onDemo} />
+      <TodayWidget gigs={gigs} now={now} onEdit={onEdit} onAdd={onAdd} onDemo={onDemo} settings={settings} />
       <SectionTitle>สรุปเดือนนี้</SectionTitle>
       <MonthlySummary gigs={gigs} onOpen={() => goTab('finance')} />
       <SectionTitle right={<button onClick={() => goTab('schedule')} className="text-[15px] text-[#5856D6] dark:text-[#A5A3FF] font-medium">ดูทั้งหมด</button>}>คิวงานถัดไป</SectionTitle>
@@ -1613,7 +1636,9 @@ function ScheduleView({ gigs, now, theme, setTheme, onEdit, onAdd, onLineShare, 
   const legMap = useMemo(() => new Map(findLegs(gigs, settings).map((l) => [l.next.id, l])), [gigs, settings]);
   const rowsWithLegs = (items) => items.map((g, i) => {
     const leg = i > 0 && legMap.get(g.id);
-    return <React.Fragment key={g.id}>{i > 0 && <Sep />}{leg && leg.prev.id === items[i - 1].id && <><LegRow leg={leg} st={settings} className="pt-2" onSetDrive={onSetLegTime} /><Sep /></>}<GigRow gig={g} now={now} showDate={false} onClick={() => onEdit(g)} /></React.Fragment>;
+    const showLeg = leg && leg.prev.id === items[i - 1].id;
+    const home = !showLeg && !findPrevGig(g, gigs) && leaveInfo(g, gigs, settings);
+    return <React.Fragment key={g.id}>{i > 0 && <Sep />}{showLeg && <><LegRow leg={leg} st={settings} className="pt-2" onSetDrive={onSetLegTime} /><Sep /></>}{home && <LeaveHomeRow info={home} st={settings} />}<GigRow gig={g} now={now} showDate={false} onClick={() => onEdit(g)} /></React.Fragment>;
   });
   const t = todayStr();
   const [view, setView] = useState('calendar');
@@ -2441,7 +2466,7 @@ function DetailRow({ icon, color, label, children }) {
     </div>
   );
 }
-function GigDetail({ gig, profile, now, onClose, onEdit, onCopy, onCloseJob, onCancel, onRestore, onResolve }) {
+function GigDetail({ gig, gigs = [], settings = DEFAULT_SETTINGS, profile, now, onClose, onEdit, onCopy, onCloseJob, onCancel, onRestore, onResolve }) {
   const st = STATUS[gig.status];
   const t = GIG_TYPES[gig.gigType];
   const cancelled = gig.status === 'cancelled';
@@ -2495,7 +2520,7 @@ function GigDetail({ gig, profile, now, onClose, onEdit, onCopy, onCloseJob, onC
               <button onClick={() => openUrl(mapsPlaceUrl(gig))} className="text-[13px] font-semibold text-[#007AFF] dark:text-[#0A84FF] flex items-center gap-0.5"><Icon name="near_me" size={15} />นำทาง</button>
             </div>
           </DetailRow>
-          {gig.travelMinutes > 0 && <DetailRow icon="directions_car" color="#FF9500" label="เก็บของ + เดินทาง">{gig.travelMinutes} นาที · ออกก่อน {absToTime(s - gig.travelMinutes)}</DetailRow>}
+          {(() => { const x = leaveInfo(gig, gigs, settings); return x && <DetailRow icon="directions_car" color="#FF9500" label="ต้องออก"><b>{leaveText(x)}</b><div className="text-[13px] text-[#8E8E93]">ขับรถ {x.drive} นาที{x.auto ? '' : ' (กรอกเอง)'} + เซ็ตอัพ {settings.setupMinutes} นาที</div></DetailRow>; })()}
           {profile && profile.note && <DetailRow icon="sticky_note_2" color="#FF9500" label="โน้ตของร้าน"><span className="whitespace-pre-wrap">{profile.note}</span></DetailRow>}
           {gig.notes && <DetailRow icon="edit_note" color="#8E8E93" label="โน้ตงานนี้"><span className="whitespace-pre-wrap">{gig.notes}</span></DetailRow>}
           <button onClick={() => openUrl(calendarUrl(gig))} className="w-full flex items-center gap-3 px-4 py-2.5 text-left text-[15px] text-[#007AFF] dark:text-[#0A84FF]"><span className="w-[30px] h-[30px] rounded-[8px] flex items-center justify-center text-white shrink-0 bg-[#007AFF]"><Icon name="event" size={18} /></span>เพิ่มลง Google Calendar</button>
@@ -3535,24 +3560,29 @@ function App({ user = null, onSignedOut = () => {} }) {
   const saveSettings = (newSettings) => { setSettings(newSettings); setSettingsOpen(false); toast('บันทึกการตั้งค่าแล้ว'); };
 
   /* ---------- เติมเวลาขับรถจาก Google ให้ช่วงต่อร้านที่ยังเป็นเวลากรอกเอง (รวมงานที่บันทึกไว้ก่อนมีคีย์) ---------- */
-  const legTried = useRef(new Set()); // ลองคู่ละครั้งต่อการเปิดแอป กันยิง API ซ้ำเมื่อหาเส้นทางไม่เจอ
+  const legTried = useRef(new Set()); // ลองครั้งเดียวต่อการเปิดแอป กันยิง API ซ้ำเมื่อหาเส้นทางไม่เจอ
   useEffect(() => {
     if (!ROUTE_KEY) return;
     const t = setTimeout(async () => {
       const ref = homeLatLng(settings);
+      const since = nowAbs() - 24 * 60; // งานเก่ากว่าเมื่อวานไม่คำนวณ ประหยัดโควตา
       const todo = [];
-      for (const l of findLegs(gigs, settings)) {
-        if (l.auto) continue;
-        const from = routeTargetFromUrl(l.prev.mapsUrl, ref), to = routeTargetFromUrl(l.next.mapsUrl, ref);
-        const k = `${l.prev.id}>${l.next.id}|${l.prev.mapsUrl}|${l.next.mapsUrl}`;
-        if (!from || !to || legTried.current.has(k)) continue;
-        legTried.current.add(k);
-        todo.push({ id: l.next.id, from, to, depart: gigRange(l.prev)[1] });
-        if (todo.length >= 40) break;
+      for (const g of gigs) {
+        if (!ACTIVE.has(g.status) || gigRange(g)[1] < since) continue;
+        const prev = findPrevGig(g, gigs);   // ร้านแรกของคืน = จากบ้าน, ร้านถัดไป = จากร้านก่อนหน้า
+        const sig = `${prev ? prev.mapsUrl : 'home:' + settings.homeMapsUrl}>${g.mapsUrl}`;
+        if (g.driveSig === sig || legTried.current.has(g.id + sig)) continue;
+        const from = prev ? routeTargetFromUrl(prev.mapsUrl, ref) : homeTarget(settings);
+        const to = routeTargetFromUrl(g.mapsUrl, ref);
+        if (!from || !to) continue;
+        legTried.current.add(g.id + sig);
+        todo.push({ id: g.id, from, to, sig });
+        if (todo.length >= 30) break; // โควตาฟรี 40 ครั้ง/นาที
       }
       const upd = {};
       for (const x of todo) {
-        try { const r = await fetchDriveMinutes(x.from, x.to, x.depart); upd[x.id] = { travelMinutes: r.minutes + settings.packMinutes, driveMinutes: r.minutes }; } catch (e) {}
+        try { const r = await fetchDriveMinutes(x.from, x.to); upd[x.id] = { travelMinutes: r.minutes + settings.packMinutes, driveMinutes: r.minutes, driveSig: x.sig }; }
+        catch (e) { if (e.code === 'quota' || e.code === 'bad-key') break; }
       }
       if (!Object.keys(upd).length) return;
       const ts = Date.now();
@@ -3948,7 +3978,7 @@ function App({ user = null, onSignedOut = () => {} }) {
             <Icon name="system_update" size={17} />มีอัปเดตใหม่ v{update.latest} — แตะเพื่อโหลด
           </button>
         )}
-        {tab === 'home' && <HomeView gigs={gigs} now={now} theme={theme} setTheme={setTheme} onAdd={openCreate} onEdit={openDetail} onDemo={loadDemo} goTab={setTab} user={user} sync={sync} onAccount={() => setDrawerOpen(true)} onResolveIssue={resolveIssue} />}
+        {tab === 'home' && <HomeView gigs={gigs} now={now} theme={theme} setTheme={setTheme} onAdd={openCreate} onEdit={openDetail} onDemo={loadDemo} goTab={setTab} user={user} sync={sync} onAccount={() => setDrawerOpen(true)} onResolveIssue={resolveIssue} settings={settings} />}
         {tab === 'schedule' && <ScheduleView gigs={gigs} now={now} theme={theme} setTheme={setTheme} onAdd={openCreate} onEdit={openDetail} onLineShare={handleLineShare} onManageRegular={openRenew} onSetLegTime={setLegTime} settings={settings} />}
         {tab === 'finance' && <FinanceView gigs={gigs} now={now} theme={theme} setTheme={setTheme} onEdit={openDetail} onMarkPaid={markPaid} onBatch={() => setBatchOpen(true)} onExport={handleExport} onImport={handleImport} onDemo={loadDemo} onClear={clearAll} user={user} openPastCount={openPast.length} onClosePast={askClosePast} />}
       </main>
@@ -3966,7 +3996,7 @@ function App({ user = null, onSignedOut = () => {} }) {
       {settingsOpen && <SettingsSheet settings={settings} presets={presets} profiles={profiles} onEditVenue={setVenueEdit} onClose={() => setSettingsOpen(false)} onSave={saveSettings} />}
       {installOpen && <InstallSheet install={install} onClose={() => setInstallOpen(false)} />}
       {googleSetupOpen && <GoogleSetupSheet onClose={() => setGoogleSetupOpen(false)} toast={toast} />}
-      {detailGig && <GigDetail gig={detailGig} profile={profiles[detailGig.venueName]} now={now} onClose={() => setDetailId(null)} onEdit={() => openEdit(detailGig)} onCopy={() => openCopy(detailGig)} onCloseJob={(g) => setCloseJobId(g.id)} onCancel={cancelGig} onRestore={restoreGig} onResolve={resolveIssue} />}
+      {detailGig && <GigDetail gig={detailGig} gigs={gigs} settings={settings} profile={profiles[detailGig.venueName]} now={now} onClose={() => setDetailId(null)} onEdit={() => openEdit(detailGig)} onCopy={() => openCopy(detailGig)} onCloseJob={(g) => setCloseJobId(g.id)} onCancel={cancelGig} onRestore={restoreGig} onResolve={resolveIssue} />}
       {sheet && <GigForm key={sheet.key} mode={sheet.mode} initial={sheet.gig} gigs={gigs} profiles={profiles} bands={bands} settings={settings} onUpdateSettings={(patch) => setSettings((st) => normalizeSettings({ ...st, ...patch }))} onClose={() => setSheet(null)} onSave={handleSave} onDelete={handleDelete} toast={toast} />}
       {closeJobGig && <CloseJobSheet gig={closeJobGig} onClose={() => setCloseJobId(null)} onSave={saveCloseJob} />}
       {autoCloseGig && <CloseJobSheet key={autoCloseGig.id} auto remaining={autoQueue.length - 1} gig={autoCloseGig} onClose={() => setAutoSnooze(true)} onSave={saveCloseJob} />}
