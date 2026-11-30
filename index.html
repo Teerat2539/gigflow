@@ -17,7 +17,7 @@
 <script>
   /* ===================== เวอร์ชันแอป =====================
      เปลี่ยนเลขนี้ทุกครั้งที่ deploy เวอร์ชันใหม่ — แอปที่เปิดค้างไว้จะเห็นแถบ "มีอัปเดตใหม่" */
-  window.GIGFLOW_VERSION = '1.11.0';
+  window.GIGFLOW_VERSION = '1.11.1';
   window.GIGFLOW_BUILD_DATE = '2026-11-30';
 
   /* เก็บ event ติดตั้งแอป (Chrome/Android/คอมพิวเตอร์) ไว้ใช้กับปุ่ม "ติดตั้งแอป" ในเมนู */
@@ -397,8 +397,8 @@ function resolveMapRef(text, ref) {
   const ll = parseLatLng(t);
   if (ll) return { ...ll, kind: isHttpUrl(t) ? 'link' : 'coords' };
   if (pc) {
+    if (pc.locality) return { address: `${pc.code} ${pc.locality}`, kind: 'pluscode-address' }; // ชื่อพื้นที่แม่นกว่าตำแหน่งบ้าน (ร้านอาจอยู่ไกลบ้านเกิน 50 กม.)
     if (ref) { const d = olcRecoverNearest(pc.code, ref); return { lat: d.lat, lng: d.lng, kind: 'pluscode' }; }
-    if (pc.locality) return { address: `${pc.code} ${pc.locality}`, kind: 'pluscode-address' };
     if (!isHttpUrl(t)) return { kind: 'need-locality' };
     // ลิงก์ที่มี Plus Code แบบสั้น เช่น /place/PG2C+3V+Bangkok → ใช้ข้อความในลิงก์ (มีชื่อเมืองอยู่แล้ว) ด้านล่าง
   }
@@ -425,7 +425,7 @@ const homeTarget = (settings) => toWaypoint(resolveMapRef(settings.homeMapsUrl, 
 function mapRefStatus(text, ref) {
   const r = resolveMapRef(text, ref);
   if (r.lat !== undefined) return { ok: true, text: `${r.kind === 'pluscode' ? 'Plus Code' : r.kind === 'coords' ? 'พิกัด' : 'ลิงก์'} → ${r.lat.toFixed(5)}, ${r.lng.toFixed(5)}`, r };
-  if (r.address) return { ok: true, text: r.kind === 'pluscode-address' ? `Plus Code + ชื่อเมือง — ให้ Google หาตำแหน่ง` : `ชื่อสถานที่ในลิงก์: ${r.address}`, r };
+  if (r.address) return { ok: true, text: r.kind === 'pluscode-address' ? `Plus Code + ชื่อพื้นที่ — แอปจะค้นหาตำแหน่งให้` : `ชื่อสถานที่ในลิงก์: ${r.address}`, r };
   if (r.kind === 'short-link') return { ok: false, text: 'ลิงก์สั้น (maps.app.goo.gl) อ่านตำแหน่งไม่ได้ — ใช้ Plus Code หรือลิงก์เต็มแทน', r };
   if (r.kind === 'need-locality') return { ok: false, text: 'Plus Code แบบสั้นต้องมีชื่อเมืองต่อท้าย (เช่น PG2C+3V Bangkok) หรือตั้งตำแหน่งบ้านก่อน', r };
   return { ok: false, text: text && text.trim() ? 'อ่านตำแหน่งไม่ได้ — ใช้ Plus Code, พิกัด หรือลิงก์ Google Maps แบบเต็ม' : '', r };
@@ -686,9 +686,19 @@ async function toLngLat(w) {
   if (w.location) return [w.location.latLng.longitude, w.location.latLng.latitude];
   const k = 'geo:' + w.address;
   if (routeCache.has(k)) return routeCache.get(k);
-  const j = await orsGet(`${ORS}/pelias/v1/search?${new URLSearchParams({ text: w.address, 'boundary.country': 'TH', size: '1' })}`);
-  const c = j.features && j.features[0] && j.features[0].geometry && j.features[0].geometry.coordinates;
+  // Plus Code สั้น + ชื่อพื้นที่ ("QPX9+MW กรุงเทพมหานคร"): ค้นหาพื้นที่ก่อน แล้วถอด Plus Code ใกล้จุดนั้น (ค้นหาทั้งข้อความไม่ได้ — ระบบค้นหาไม่รู้จัก Plus Code)
+  const pc = findPlusCode(w.address);
+  const text = pc && pc.locality ? pc.locality : w.address;
+  // ที่อยู่ไทยยาว ๆ อาจค้นไม่เจอ → ลองคำสุดท้าย (จังหวัด) — ถอด Plus Code ได้ถูกถ้าห่างจุดอ้างอิงไม่เกิน ~50 กม.
+  const tries = pc && pc.locality && text.trim().includes(' ') ? [text, text.trim().split(/\s+/).pop()] : [text];
+  let c = null;
+  for (const q of tries) {
+    const j = await orsGet(`${ORS}/pelias/v1/search?${new URLSearchParams({ text: q, 'boundary.country': 'TH', size: '1' })}`);
+    c = j.features && j.features[0] && j.features[0].geometry && j.features[0].geometry.coordinates;
+    if (c) break;
+  }
   if (!c) throw Object.assign(new Error('หาตำแหน่งไม่เจอ'), { code: 'no-place' });
+  if (pc && pc.locality) { const d = olcRecoverNearest(pc.code, { lat: c[1], lng: c[0] }); c = [d.lng, d.lat]; }
   routeCache.set(k, c);
   return c;
 }
@@ -3026,7 +3036,7 @@ function SettingsSheet({ settings, presets = {}, profiles = {}, onEditVenue = ()
               <div><b>ข.</b> ในแอป Google Maps แตะค้างที่บ้านจนขึ้นหมุดแดง แล้วแตะ<b>ตัวเลขพิกัด</b>ด้านบน (เช่น 13.7563, 100.5018) เพื่อคัดลอก แล้ววางที่นี่</div>
             </div>
           )}
-          {homeAddr && <div className="px-4 pb-3 text-[13px] st-confirmed flex items-center gap-1"><Icon name="check_circle" fill size={16} />Plus Code + ชื่อเมือง — ให้ Google หาตำแหน่ง</div>}
+          {homeAddr && <div className="px-4 pb-3 text-[13px] st-confirmed flex items-center gap-1"><Icon name="check_circle" fill size={16} />Plus Code + ชื่อพื้นที่ — แอปจะค้นหาตำแหน่งให้</div>}
           {needLocality && <div className="px-4 pb-3 text-[13px] st-cancelled flex items-start gap-1"><Icon name="error" size={16} fill />Plus Code แบบสั้นของบ้านต้องมีชื่อเมืองต่อท้าย เช่น <b>PG2C+3V Bangkok</b> — หรือใช้แบบเต็ม เช่น 7P52PG2C+3V</div>}
           {home && !ll && !homeAddr && !short && !needLocality && <div className="px-4 pb-3 text-[13px] st-cancelled flex items-center gap-1"><Icon name="error" size={16} fill />อ่านตำแหน่งไม่ได้ — ใช้ Plus Code, พิกัด เช่น 13.7563, 100.5018 หรือลิงก์ Google Maps แบบเต็ม</div>}
         </div>
