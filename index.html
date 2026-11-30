@@ -2773,7 +2773,7 @@ function useInstall() {
   };
 }
 /** วิธีตั้งค่าล็อกอิน Google + เก็บข้อมูลใน Google Drive (ย่อจาก SETUP-GOOGLE.md) */
-function GoogleSetupSheet({ onClose, toast }) {
+function GoogleSetupSheet({ onClose, toast, mapsOnly = false }) {
   const origin = /^https?:/.test(location.origin) ? location.origin : 'https://โดเมนของคุณ';
   const copy = async (t) => toast((await copyText(t)) ? `คัดลอก “${t}” แล้ว` : 'คัดลอกไม่ได้', 'content_copy');
   const Code = ({ children }) => <button type="button" onClick={() => copy(children)} className="inline-flex items-center gap-1 px-1.5 py-[1px] rounded-md bg-[#767680]/[0.12] font-mono text-[13px] break-all text-left">{children}<Icon name="content_copy" size={13} className="text-[#8E8E93] shrink-0" /></button>;
@@ -2804,28 +2804,54 @@ function GoogleSetupSheet({ onClose, toast }) {
     ['“ต้องติ๊กอนุญาตให้ GigFlow เก็บข้อมูล…”', 'ตอนล็อกอินไม่ได้ติ๊กช่อง Google Drive — ล็อกอินใหม่แล้วติ๊ก'],
     ['กดล็อกอินแล้วไม่มีอะไรเกิดขึ้น', 'เบราว์เซอร์บล็อกป๊อปอัป — อนุญาตป๊อปอัปให้เว็บนี้'],
   ];
+  const mapsSteps = [
+    ['เปิดโปรเจกต์ใน Google Cloud', <>เข้า <Link href="https://console.cloud.google.com">console.cloud.google.com</Link> › เลือกโปรเจกต์ <b>GigFlow</b> (ใช้โปรเจกต์เดียวกับล็อกอิน หรือสร้างใหม่: เมนูเลือกโปรเจกต์ › <b>New project</b>)</>],
+    ['ผูกบัญชีชำระเงิน (Billing)', <>เมนู <b>Billing</b> › <b>Link a billing account</b> › เพิ่มบัตร — Google Maps บังคับผูกบัตร แต่การใช้ส่วนตัวมักอยู่ในโควตาฟรีรายเดือน ไม่โดนเก็บเงิน</>],
+    ['ตั้งเตือนงบ (กันค่าใช้จ่ายเกิน)', <><b>Billing › Budgets & alerts › Create budget</b> › ตั้งงบ เช่น <Code>100</Code> บาท › ให้ส่งอีเมลเตือนที่ 50% / 90% / 100%</>],
+    ['เปิด Routes API', <><b>APIs & Services › Library</b> › ค้นหา <b>Routes API</b> › กด <b>Enable</b> (ไม่ใช่ Directions API ตัวเก่า)</>],
+    ['สร้าง API key', <><b>APIs & Services › Credentials › Create credentials › API key</b> › คัดลอกคีย์ (ขึ้นต้น <span className="font-mono text-[13px]">AIza</span>)</>],
+    ['จำกัดคีย์ให้ใช้ได้แค่แอปนี้', <>กดชื่อคีย์เพื่อแก้ไข
+      <ul className="list-disc pl-5 mt-1 space-y-1">
+        <li><b>Application restrictions:</b> เลือก <b>Websites</b> › Add › <Code>{origin + '/*'}</Code></li>
+        <li><b>API restrictions:</b> เลือก <b>Restrict key</b> › ติ๊ก <b>Routes API</b> อย่างเดียว</li>
+        <li>กด <b>Save</b> (มีผลภายในประมาณ 5 นาที)</li>
+      </ul></>],
+    ['ใส่คีย์ในแอป', <>เปิดไฟล์ <b>index.html</b> หาบรรทัด <span className="font-mono text-[13px]">GIGFLOW_GOOGLE_MAPS_API_KEY = ""</span> แล้ววางคีย์ไว้ในเครื่องหมายคำพูด › ขึ้นเว็บใหม่ (ลากโฟลเดอร์ไป Netlify อีกครั้ง หรือ firebase deploy)</>],
+    ['ตั้งตำแหน่งบ้าน + พิกัดร้าน', <>☰ › ตั้งค่าบัญชีผู้ใช้ › <b>ตำแหน่งบ้าน</b> วางลิงก์ Google Maps หรือพิกัด · แต่ละร้านต้องมีลิงก์/Plus Code ในช่องโลเคชั่น — เปิดแอปใหม่ แล้วเวลาเดินทางระหว่างร้านในตารางงานจะเปลี่ยนจาก “กรอกเอง” เป็นเวลาจาก Google ให้เอง</>],
+  ];
+  const mapsFaq = [
+    ['ยังขึ้น “(จากเวลาที่กรอกเอง)”', 'ร้านใดร้านหนึ่งยังไม่มีพิกัด/ลิงก์ Google Maps ที่อ่านได้ หรือคีย์ยังไม่ใส่ใน index.html ที่ขึ้นเว็บไว้'],
+    ['“API key ใช้กับ Routes API ไม่ได้”', 'ยังไม่ได้ Enable Routes API (ขั้นที่ 4) หรือโดเมนในขั้นที่ 6 ไม่ตรงกับที่เปิดแอป'],
+    ['กลัวโดนเก็บเงิน', 'ตั้ง Budget alert ในขั้นที่ 3 ไว้ และจำกัดคีย์ตามขั้นที่ 6 คนอื่นจะเอาคีย์ไปใช้ไม่ได้'],
+  ];
+  const StepList = ({ items }) => (
+    <div className="mx-4 rounded-[12px] bg-white dark:bg-[#2C2C2E] overflow-hidden divide-y divide-black/[0.08] dark:divide-white/[0.1]">
+      {items.map(([title, body], i) => (
+        <div key={i} className="flex gap-3 items-start px-4 py-3">
+          <span className="w-7 h-7 rounded-full bg-[#5856D6] text-white text-[14px] font-bold flex items-center justify-center shrink-0">{i + 1}</span>
+          <div className="flex-1 min-w-0 text-[14.5px] leading-relaxed"><div className="text-[15.5px] font-semibold">{title}</div>{body}</div>
+        </div>
+      ))}
+    </div>
+  );
   return (
     <Sheet onClose={onClose} full z={70}>
       <div className="pt-4 px-2 flex items-center justify-between shrink-0">
         <span className="w-[72px]" />
-        <div className="text-[17px] font-semibold">ตั้งค่าล็อกอินด้วย Google</div>
+        <div className="text-[17px] font-semibold">{mapsOnly ? 'เวลาเดินทางจาก Google Maps' : 'ตั้งค่าล็อกอินด้วย Google'}</div>
         <button onClick={onClose} className="h-10 px-3 w-[72px] text-[17px] font-semibold text-[#5856D6] dark:text-[#A5A3FF]">เสร็จ</button>
       </div>
       <div className="overflow-y-auto no-scrollbar sheet-pad">
-        <div className="px-5 pt-2 pb-3 text-[14px] text-[#8E8E93] leading-snug">ทำครั้งเดียว ประมาณ 10–15 นาที ฟรี ไม่ต้องสร้างฐานข้อมูล — ข้อมูลของแต่ละคนเก็บใน Google Drive ของคนนั้นเอง (โฟลเดอร์ซ่อน คนอื่นมองไม่เห็น) และใช้หลายเครื่องได้ · ทำบนคอมพิวเตอร์จะสะดวกกว่า</div>
-        <div className="mx-4 rounded-[12px] bg-white dark:bg-[#2C2C2E] overflow-hidden divide-y divide-black/[0.08] dark:divide-white/[0.1]">
-          {steps.map(([title, body], i) => (
-            <div key={i} className="flex gap-3 items-start px-4 py-3">
-              <span className="w-7 h-7 rounded-full bg-[#5856D6] text-white text-[14px] font-bold flex items-center justify-center shrink-0">{i + 1}</span>
-              <div className="flex-1 min-w-0 text-[14.5px] leading-relaxed"><div className="text-[15.5px] font-semibold">{title}</div>{body}</div>
-            </div>
-          ))}
-        </div>
-        <GroupLabel>ไม่บังคับ: คำนวณเวลาเดินทางอัตโนมัติ</GroupLabel>
-        <div className="mx-4 rounded-[12px] bg-white dark:bg-[#2C2C2E] px-4 py-3 text-[14px] leading-relaxed">โปรเจกต์เดียวกัน › ผูก <b>Billing</b> (ตั้ง Budget alert ไว้) › เปิด <b>Routes API</b> › สร้าง <b>API key</b> จำกัดเว็บไซต์เป็น <Code>{origin + '/*'}</Code> และจำกัด API เป็น Routes API › วางใน index.html ที่ <span className="font-mono text-[13px]">GIGFLOW_GOOGLE_MAPS_API_KEY</span></div>
+        {!mapsOnly && <>
+          <div className="px-5 pt-2 pb-3 text-[14px] text-[#8E8E93] leading-snug">ทำครั้งเดียว ประมาณ 10–15 นาที ฟรี ไม่ต้องสร้างฐานข้อมูล — ข้อมูลของแต่ละคนเก็บใน Google Drive ของคนนั้นเอง (โฟลเดอร์ซ่อน คนอื่นมองไม่เห็น) และใช้หลายเครื่องได้ · ทำบนคอมพิวเตอร์จะสะดวกกว่า</div>
+          <StepList items={steps} />
+        </>}
+        <GroupLabel>{mapsOnly ? 'ทำครั้งเดียว ประมาณ 10 นาที' : 'ไม่บังคับ: เวลาเดินทางจาก Google Maps'}</GroupLabel>
+        <div className="px-5 pb-2 text-[13px] text-[#8E8E93] leading-snug">ถ้าใส่คีย์นี้ แอปจะดึงเวลาขับรถจาก Google Maps ให้เอง ทั้งบ้าน → ร้าน และร้าน → ร้าน (ร้านต้องมีพิกัด/ลิงก์ Google Maps) · ถ้าไม่ใส่ ต้องกรอกเวลาเดินทางเอง</div>
+        <StepList items={mapsSteps} />
         <GroupLabel>ปัญหาที่พบบ่อย</GroupLabel>
         <div className="mx-4 rounded-[12px] bg-white dark:bg-[#2C2C2E] overflow-hidden divide-y divide-black/[0.08] dark:divide-white/[0.1]">
-          {faq.map(([q, a]) => <div key={q} className="px-4 py-2.5"><div className="text-[14px] font-semibold">{q}</div><div className="text-[13px] text-[#8E8E93] leading-snug">{a}</div></div>)}
+          {(mapsOnly ? mapsFaq : [...faq, ...mapsFaq]).map(([q, a]) => <div key={q} className="px-4 py-2.5"><div className="text-[14px] font-semibold">{q}</div><div className="text-[13px] text-[#8E8E93] leading-snug">{a}</div></div>)}
         </div>
         <div className="px-5 pt-3 text-[12px] text-[#8E8E93]">คู่มือฉบับเต็มอยู่ในไฟล์ SETUP-GOOGLE.md ในโฟลเดอร์แอป</div>
       </div>
@@ -3251,8 +3277,9 @@ function Drawer({ onClose, user, sync, issueCount, venueCount, settings, install
                 <DrawerRow icon="delete_forever" color="#FF3B30" label="ลบบัญชีและข้อมูลถาวร" sub="ลบข้อมูลใน Drive + ยกเลิกสิทธิ์ของแอป" destructive onClick={onDeleteAccount} right={null} />
               </>
             ) : (
-              <DrawerRow icon="manage_accounts" color="#007AFF" label="ตั้งค่าล็อกอินด้วย Google" sub="ยังไม่ได้ตั้งค่า — แตะเพื่อดูวิธีทำทีละขั้น" onClick={onGoogleSetup} />
+              <DrawerRow icon="manage_accounts" color="#007AFF" label="ตั้งค่าล็อกอินด้วย Google" sub="ยังไม่ได้ตั้งค่า — แตะเพื่อดูวิธีทำทีละขั้น" onClick={() => onGoogleSetup(false)} />
             )}
+            {!MAPS_KEY && <><Sep /><DrawerRow icon="directions_car" color="#34C759" label="เวลาเดินทางจาก Google Maps" sub="ยังไม่ได้ใส่คีย์ — ตอนนี้ใช้เวลาที่กรอกเอง · แตะเพื่อดูวิธีทำ" onClick={() => onGoogleSetup(true)} /></>}
           </div>
 
           <div className="mt-6 px-5 text-center">
@@ -3498,6 +3525,33 @@ function App({ user = null, onSignedOut = () => {} }) {
     return { done: Object.keys(upd).length, failed, skipped: Math.max(0, ids.length - 60) };
   };
   const saveSettings = (newSettings) => { setSettings(newSettings); setSettingsOpen(false); toast('บันทึกการตั้งค่าแล้ว'); };
+
+  /* ---------- เติมเวลาขับรถจาก Google ให้ช่วงต่อร้านที่ยังเป็นเวลากรอกเอง (รวมงานที่บันทึกไว้ก่อนมีคีย์) ---------- */
+  const legTried = useRef(new Set()); // ลองคู่ละครั้งต่อการเปิดแอป กันยิง API ซ้ำเมื่อหาเส้นทางไม่เจอ
+  useEffect(() => {
+    if (!MAPS_KEY) return;
+    const t = setTimeout(async () => {
+      const ref = homeLatLng(settings);
+      const todo = [];
+      for (const l of findLegs(gigs, settings)) {
+        if (l.auto) continue;
+        const from = routeTargetFromUrl(l.prev.mapsUrl, ref), to = routeTargetFromUrl(l.next.mapsUrl, ref);
+        const k = `${l.prev.id}>${l.next.id}|${l.prev.mapsUrl}|${l.next.mapsUrl}`;
+        if (!from || !to || legTried.current.has(k)) continue;
+        legTried.current.add(k);
+        todo.push({ id: l.next.id, from, to, depart: gigRange(l.prev)[1] });
+        if (todo.length >= 40) break;
+      }
+      const upd = {};
+      for (const x of todo) {
+        try { const r = await fetchDriveMinutes(x.from, x.to, x.depart); upd[x.id] = { travelMinutes: r.minutes + settings.packMinutes, driveMinutes: r.minutes }; } catch (e) {}
+      }
+      if (!Object.keys(upd).length) return;
+      const ts = Date.now();
+      setGigs((p) => p.map((g) => (upd[g.id] ? { ...g, ...upd[g.id], updatedAt: ts } : g)));
+    }, 1500);
+    return () => clearTimeout(t);
+  }, [gigs, settings]);
 
   /* ---------- แก้ค่าเริ่มต้นของร้าน: ทั้งหมด / เฉพาะวันที่ / ตั้งแต่วันที่ ---------- */
   const applyVenueDefaults = (x) => {
@@ -3899,11 +3953,11 @@ function App({ user = null, onSignedOut = () => {} }) {
           onIssues={closeDrawerThen(() => { setTab('home'); setTimeout(() => document.getElementById('issue-alerts')?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 80); })}
           onSignOut={closeDrawerThen(askSignOut)}
           onDeleteAccount={closeDrawerThen(askDeleteAccount)}
-          onGoogleSetup={closeDrawerThen(() => setGoogleSetupOpen(true))} />
+          onGoogleSetup={(maps) => { setDrawerOpen(false); setGoogleSetupOpen(maps ? 'maps' : 'login'); }} />
       )}
       {settingsOpen && <SettingsSheet settings={settings} presets={presets} profiles={profiles} onEditVenue={setVenueEdit} onClose={() => setSettingsOpen(false)} onSave={saveSettings} />}
       {installOpen && <InstallSheet install={install} onClose={() => setInstallOpen(false)} />}
-      {googleSetupOpen && <GoogleSetupSheet onClose={() => setGoogleSetupOpen(false)} toast={toast} />}
+      {googleSetupOpen && <GoogleSetupSheet mapsOnly={googleSetupOpen === 'maps'} onClose={() => setGoogleSetupOpen(false)} toast={toast} />}
       {detailGig && <GigDetail gig={detailGig} profile={profiles[detailGig.venueName]} now={now} onClose={() => setDetailId(null)} onEdit={() => openEdit(detailGig)} onCopy={() => openCopy(detailGig)} onCloseJob={(g) => setCloseJobId(g.id)} onCancel={cancelGig} onRestore={restoreGig} onResolve={resolveIssue} />}
       {sheet && <GigForm key={sheet.key} mode={sheet.mode} initial={sheet.gig} gigs={gigs} profiles={profiles} bands={bands} settings={settings} onUpdateSettings={(patch) => setSettings((st) => normalizeSettings({ ...st, ...patch }))} onClose={() => setSheet(null)} onSave={handleSave} onDelete={handleDelete} toast={toast} />}
       {closeJobGig && <CloseJobSheet gig={closeJobGig} onClose={() => setCloseJobId(null)} onSave={saveCloseJob} />}
