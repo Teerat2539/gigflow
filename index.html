@@ -157,7 +157,7 @@ const APP_VERSION = window.GIGFLOW_VERSION || '0.0.0';
 const APP_BUILD_DATE = window.GIGFLOW_BUILD_DATE || '';
 const MAPS_KEY = (window.GIGFLOW_GOOGLE_MAPS_API_KEY || '').trim();
 const ISSUE_ALERT_DAYS = 2;                         // เตือนงานติดปัญหาเมื่อเหลือ ≤ 2 วัน
-const DEFAULT_SETTINGS = { bands: [], homeMapsUrl: '', packMinutes: 15, feePresets: [], bandMembers: {}, renewAskedFor: '', trimmedRegular: false, nightRule: false };
+const DEFAULT_SETTINGS = { bands: [], homeMapsUrl: '', packMinutes: 10, setupMinutes: 10, feePresets: [], bandMembers: {}, renewAskedFor: '', trimmedRegular: false, nightRule: false };
 const MAX_FEE_PRESETS = 4;
 /** ประเภทงาน */
 const GIG_TYPES = {
@@ -187,7 +187,7 @@ const STATUS = {
 const STATUS_ORDER = ['confirmed', 'pending', 'issue', 'cancelled'];
 const ACTIVE = new Set(['confirmed', 'pending', 'issue']);   // ใช้เช็กคิวชน
 const INCOME = new Set(['confirmed', 'issue']);              // นับเป็นรายได้ (pending = คาดการณ์, cancelled = ไม่นับ)
-const SERIES_FIELDS = ['startTime', 'endTime', 'venueName', 'bandName', 'members', 'gigType', 'status', 'issueNote', 'baseFee', 'mapsUrl', 'travelMinutes', 'notes'];
+const SERIES_FIELDS = ['startTime', 'endTime', 'venueName', 'bandName', 'members', 'gigType', 'status', 'issueNote', 'baseFee', 'mapsUrl', 'travelMinutes', 'driveMinutes', 'notes'];
 
 const TH_DAYS = ['อาทิตย์', 'จันทร์', 'อังคาร', 'พุธ', 'พฤหัสบดี', 'ศุกร์', 'เสาร์'];
 const TH_DAYS_SHORT = ['อา.', 'จ.', 'อ.', 'พ.', 'พฤ.', 'ศ.', 'ส.'];
@@ -279,6 +279,7 @@ function normalizeGig(raw) {
     mapsUrl: isMapRef(raw.mapsUrl) ? String(raw.mapsUrl).trim() : '',
     travelMinutes: raw.travelMinutes === undefined || raw.travelMinutes === null || raw.travelMinutes === '' ? 30 : parseIntSafe(raw.travelMinutes, 30),
     notes: String(raw.notes || ''),
+    driveMinutes: raw.driveMinutes === null || raw.driveMinutes === undefined || raw.driveMinutes === '' ? null : parseIntSafe(raw.driveMinutes, null), // เวลาขับรถล้วนจาก Routes API (null = ไม่รู้)
     tips: parseMoney(raw.tips),
     isPaid: !!raw.isPaid,
     jobClosed: !!raw.jobClosed,                                          // กดปิดจ๊อบแล้ว
@@ -299,12 +300,13 @@ function normalizeSettings(raw) {
   const r = raw && typeof raw === 'object' ? raw : {};
   const bands = Array.isArray(r.bands) ? [...new Set(r.bands.map((b) => String(b || '').trim()).filter(Boolean))].slice(0, 20) : [];
   const pack = parseInt(r.packMinutes, 10);
+  const setup = parseInt(r.setupMinutes, 10);
   const feePresets = (Array.isArray(r.feePresets) ? r.feePresets : []).map(parseMoney).filter((v) => v > 0).slice(0, MAX_FEE_PRESETS);
   const bandMembers = {};
   if (r.bandMembers && typeof r.bandMembers === 'object' && !Array.isArray(r.bandMembers)) {
     Object.entries(r.bandMembers).forEach(([k, v]) => { const n = parseInt(v, 10); if (k.trim() && n >= 1 && n <= 99) bandMembers[k.trim()] = n; });
   }
-  return { bands, homeMapsUrl: String(r.homeMapsUrl || '').trim(), packMinutes: isFinite(pack) ? Math.min(Math.max(pack, 0), 180) : DEFAULT_SETTINGS.packMinutes, feePresets, bandMembers,
+  return { bands, homeMapsUrl: String(r.homeMapsUrl || '').trim(), packMinutes: isFinite(pack) ? Math.min(Math.max(pack, 0), 180) : DEFAULT_SETTINGS.packMinutes, setupMinutes: isFinite(setup) ? Math.min(Math.max(setup, 0), 180) : DEFAULT_SETTINGS.setupMinutes, feePresets, bandMembers,
     renewAskedFor: /^\d{4}-\d{2}$/.test(r.renewAskedFor || '') ? r.renewAskedFor : '', trimmedRegular: !!r.trimmedRegular, nightRule: !!r.nightRule };
 }
 const loadSettings = () => normalizeSettings(loadJSON(KEY_SETTINGS, DEFAULT_SETTINGS));
@@ -448,7 +450,7 @@ async function copyText(text) {
    CONFLICT & TRAVEL BUFFER DETECTOR
    ===================================================================== */
 /** needAfter: { [gigId]: นาที } — เวลาเดินทางจริงจากงานนี้ไปงานถัดไป (คำนวณร้าน→ร้านแล้ว) ใช้แทน travelMinutes เดิมของงานนั้น */
-function findIssues(cand, gigs, excludeIds = new Set(), needAfter = {}) {
+function findIssues(cand, gigs, excludeIds = new Set(), needAfter = {}, setup = 0) {
   const res = { conflicts: [], tight: [] };
   if (!cand || cand.status === 'cancelled') return res;
   if (!isValidDate(cand.date) || !isValidTime(cand.startTime) || !isValidTime(cand.endTime)) return res;
@@ -459,14 +461,55 @@ function findIssues(cand, gigs, excludeIds = new Set(), needAfter = {}) {
     if (s < ge && gs < e) {
       res.conflicts.push({ gig: g, date: cand.date });
     } else if (ge <= s) {
-      const gap = s - ge, need = Number(cand.travelMinutes) || 0;      // งานอื่นจบก่อน → ต้องเดินทางมางานนี้
+      const gap = s - ge, need = (Number(cand.travelMinutes) || 0) + setup;      // งานอื่นจบก่อน → ต้องเดินทางมางานนี้
       if (gap < need) res.tight.push({ gig: g, gap, need, dir: 'before', date: cand.date });
     } else if (e <= gs) {
-      const gap = gs - e, need = needAfter[g.id] ?? (Number(g.travelMinutes) || 0);   // งานนี้จบก่อน → ต้องเดินทางไปงานอื่น
+      const gap = gs - e, need = (needAfter[g.id] ?? (Number(g.travelMinutes) || 0)) + setup;   // งานนี้จบก่อน → ต้องเดินทางไปงานอื่น
       if (gap < need) res.tight.push({ gig: g, gap, need, dir: 'after', date: cand.date });
     }
   }
   return res;
+}
+
+/** ช่วงต่อร้านในคืนเดียวกัน: จบร้านแรก + เก็บของ + ขับรถ + เซ็ตอัพ เทียบกับเวลาเริ่มร้านถัดไป
+    green = ทันสบาย · orange = ขับรถทันแต่ต้องรีบเก็บ/เซ็ตอัพ · red = ขับรถไปไม่ทัน */
+function legInfo(prev, next, st = DEFAULT_SETTINGS) {
+  const gap = gigRange(next)[0] - gigRange(prev)[1];
+  const auto = next.driveMinutes !== null && next.driveMinutes !== undefined;
+  // เวลาที่กรอกเอง = "เก็บของ + เดินทาง" จึงหักเวลาเก็บของออกให้เหลือเวลาขับรถ
+  const drive = auto ? next.driveMinutes : Math.max(0, (Number(next.travelMinutes) || 0) - st.packMinutes);
+  const need = st.packMinutes + drive + st.setupMinutes;
+  const level = gap >= need ? 'green' : gap >= drive ? 'orange' : 'red';
+  return { prev, next, gap, drive, auto, need, level };
+}
+/** ทุกช่วงต่อร้าน (งานติดกันที่ห่างไม่เกิน 6 ชม.) ของรายการงาน */
+function findLegs(gigs, st) {
+  const act = gigs.filter((g) => ACTIVE.has(g.status)).sort(cmpGig);
+  const out = [];
+  for (let i = 1; i < act.length; i++) {
+    const gap = gigRange(act[i])[0] - gigRange(act[i - 1])[1];
+    if (gap >= 0 && gap < 360) out.push(legInfo(act[i - 1], act[i], st));
+  }
+  return out;
+}
+const LEG_STYLE = {
+  green: { c: '#34C759', icon: 'check_circle', label: 'ทัน' },
+  orange: { c: '#FF9500', icon: 'warning', label: 'ต้องรีบเก็บของ/เซ็ตอัพ' },
+  red: { c: '#FF3B30', icon: 'error', label: 'ไปไม่ทัน' },
+};
+const legText = (l, st) => `${l.prev.venueName} → ${l.next.venueName}: ขับรถ ${l.drive} นาที${l.auto ? '' : ' (จากเวลาที่กรอกเอง)'} · ต้องใช้ ${l.need} นาที (เก็บของ ${st.packMinutes} + ขับ ${l.drive} + เซ็ตอัพ ${st.setupMinutes}) · มีเวลา ${l.gap} นาที`;
+function LegRow({ leg, st, className = '' }) {
+  const S = LEG_STYLE[leg.level];
+  const spare = leg.gap - leg.need;
+  return (
+    <div className={`flex items-start gap-2 px-4 py-1.5 text-[12px] leading-snug ${className}`} style={{ color: S.c }}>
+      <Icon name="directions_car" size={16} className="mt-[1px] shrink-0" />
+      <div className="flex-1 min-w-0">
+        <span className="font-semibold">{S.label}</span>
+        <span className="text-[#8E8E93]"> · ขับรถ {leg.drive} นาที{leg.auto ? '' : ' (กรอกเอง)'} + เก็บของ {st.packMinutes} + เซ็ตอัพ {st.setupMinutes} = {leg.need} นาที · มีเวลา {leg.gap} นาที{spare >= 0 ? ` (เหลือ ${spare})` : ` (ขาด ${-spare})`}</span>
+      </div>
+    </div>
+  );
 }
 
 /** งานก่อนหน้าในคืนเดียวกัน (จบก่อนงานนี้เริ่ม ไม่เกิน 6 ชม.) — ใช้เป็นจุดออกเดินทาง */
@@ -1155,7 +1198,7 @@ function ActionSheet({ config, onClose }) {
           {(config.title || config.message) && (
             <div className="px-6 py-4 text-center border-b border-black/10 dark:border-white/10">
               {config.title && <div className="text-[13px] font-semibold text-[#8E8E93]">{config.title}</div>}
-              {config.message && <div className="text-[13px] text-[#8E8E93] mt-1 leading-snug">{config.message}</div>}
+              {config.message && <div className="text-[13px] text-[#8E8E93] mt-1 leading-snug whitespace-pre-line">{config.message}</div>}
             </div>
           )}
           {config.actions.map((a, i) => (
@@ -1539,7 +1582,12 @@ function HomeView({ gigs, now, theme, setTheme, onAdd, onEdit, onDemo, goTab, us
 /* =====================================================================
    SCHEDULE
    ===================================================================== */
-function ScheduleView({ gigs, now, theme, setTheme, onEdit, onAdd, onLineShare, onManageRegular }) {
+function ScheduleView({ gigs, now, theme, setTheme, onEdit, onAdd, onLineShare, onManageRegular, settings = DEFAULT_SETTINGS }) {
+  const legMap = useMemo(() => new Map(findLegs(gigs, settings).map((l) => [l.next.id, l])), [gigs, settings]);
+  const rowsWithLegs = (items) => items.map((g, i) => {
+    const leg = i > 0 && legMap.get(g.id);
+    return <React.Fragment key={g.id}>{i > 0 && <Sep />}{leg && leg.prev.id === items[i - 1].id && <><LegRow leg={leg} st={settings} className="pt-2" /><Sep /></>}<GigRow gig={g} now={now} showDate={false} onClick={() => onEdit(g)} /></React.Fragment>;
+  });
   const t = todayStr();
   const [view, setView] = useState('calendar');
   const [filter, setFilter] = useState('all');
@@ -1628,7 +1676,7 @@ function ScheduleView({ gigs, now, theme, setTheme, onEdit, onAdd, onLineShare, 
                 {gr.items.filter((g) => g.status !== 'cancelled').length > 1 && <span className="text-[11px] font-bold px-1.5 py-[1px] rounded bg-[#FF9500]/15 st-issue">{gr.items.filter((g) => g.status !== 'cancelled').length} ร้าน</span>}
               </div>
               <Card className="mx-4 overflow-hidden">
-                {gr.items.map((g, i) => <React.Fragment key={g.id}>{i > 0 && <Sep />}<GigRow gig={g} now={now} showDate={false} onClick={() => onEdit(g)} /></React.Fragment>)}
+                {rowsWithLegs(gr.items)}
               </Card>
             </div>
           )) : (
@@ -1662,7 +1710,7 @@ function ScheduleView({ gigs, now, theme, setTheme, onEdit, onAdd, onLineShare, 
             <button onClick={() => onAdd(selected)} className="text-[15px] font-semibold text-[#5856D6] dark:text-[#A5A3FF] flex items-center gap-0.5"><Icon name="add" size={20} />เพิ่ม</button>
           </div>
           <Card className="mx-4 overflow-hidden">
-            {selGigs.length ? selGigs.map((g, i) => <React.Fragment key={g.id}>{i > 0 && <Sep />}<GigRow gig={g} now={now} showDate={false} onClick={() => onEdit(g)} /></React.Fragment>)
+            {selGigs.length ? rowsWithLegs(selGigs)
               : <div className="py-7 text-center text-[#8E8E93] text-[15px]">ว่าง — ไม่มีคิวงานวันนี้</div>}
           </Card>
         </div>
@@ -1889,7 +1937,7 @@ function IssueBanners({ issues, multiDates }) {
         <div className="rounded-[14px] bg-[#FF9500] text-white px-3.5 py-3 flex gap-2.5 anim-pop">
           <Icon name="directions_car" fill size={22} />
           <div className="text-[13.5px] leading-snug">
-            <div className="font-bold">เวลาเก็บของ & เดินทางอาจไม่ทัน</div>
+            <div className="font-bold">เวลาเก็บของ เดินทาง & เซ็ตอัพอาจไม่ทัน</div>
             {issues.tight.slice(0, 3).map((x, i) => (
               <div key={i} className="opacity-95">• {x.dir === 'before' ? 'หลังจบ' : 'ก่อนไป'} {fmtG(x)} เหลือเวลา {fmtDur(x.gap)} (ต้องใช้ {fmtDur(x.need)})</div>
             ))}
@@ -1960,6 +2008,7 @@ function GigForm({ mode, initial, gigs, profiles, bands, settings = DEFAULT_SETT
     issueNote: initial.issueNote || '',
     notes: initial.notes || '',
     travelMinutes: String(initial.travelMinutes ?? 30),
+    driveMinutes: initial.driveMinutes ?? null,
   }));
   const set = (k, v) => setF((p) => ({ ...p, [k]: v }));
   const [days, setDays] = useState(() => (isValidDate(initial.date) ? [weekdayOf(initial.date)] : []));
@@ -2047,7 +2096,7 @@ function GigForm({ mode, initial, gigs, profiles, bands, settings = DEFAULT_SETT
     const nxDest = nx ? routeTargetFromUrl(nx.mapsUrl, ref) : null;
     if (dest && nxDest && MAPS_KEY) {
       fetchDriveMinutes(dest, nxDest, gigRange(nx)[0] - 60)
-        .then((r) => { if (id === runId.current) setNextLeg({ gigId: nx.id, need: r.minutes + settings.packMinutes, text: `ไป ${nx.venueName} ขับรถ ${r.minutes} นาที + เผื่อเก็บของ ${settings.packMinutes} นาที` }); })
+        .then((r) => { if (id === runId.current) setNextLeg({ gigId: nx.id, minutes: r.minutes, need: r.minutes + settings.packMinutes, text: `ไป ${nx.venueName} ขับรถ ${r.minutes} นาที + เผื่อเก็บของ ${settings.packMinutes} นาที` }); })
         .catch(() => { if (id === runId.current) setNextLeg(null); });
     } else setNextLeg(null);
     if (!dest) { setTravelInfo({ state: 'manual', text: !f.mapsUrl.trim() ? 'ร้านนี้ยังไม่มีโลเคชั่น — ใส่ Plus Code หรือลิงก์ Google Maps เพื่อคำนวณอัตโนมัติ' : `${mapRefStatus(f.mapsUrl, ref).text}` }); return; }
@@ -2067,7 +2116,7 @@ function GigForm({ mode, initial, gigs, profiles, bands, settings = DEFAULT_SETT
       .then((r) => {
         if (id !== runId.current) return;
         manualTravel.current = false;
-        setF((p) => ({ ...p, travelMinutes: String(r.minutes + settings.packMinutes) }));
+        setF((p) => ({ ...p, travelMinutes: String(r.minutes + settings.packMinutes), driveMinutes: r.minutes }));
         setTravelInfo({ state: 'ok', text: `ขับรถจาก${from} ${r.minutes} นาที (${r.km} กม.${r.traffic ? ' · คิดสภาพจราจร' : ''}) + เผื่อเก็บของ ${settings.packMinutes} นาที` });
       })
       .catch((e) => { if (id === runId.current) setTravelInfo({ state: 'error', text: routeErrorText(e) }); });
@@ -2081,7 +2130,7 @@ function GigForm({ mode, initial, gigs, profiles, bands, settings = DEFAULT_SETT
   }, [travelKey]);
 
   const exclude = new Set(isEdit ? [initial.id] : []);
-  const perDate = allDates.map((d) => ({ date: d, ...findIssues({ ...draft, date: d }, gigs, exclude, nextLeg ? { [nextLeg.gigId]: nextLeg.need } : {}) }));
+  const perDate = allDates.map((d) => ({ date: d, ...findIssues({ ...draft, date: d }, gigs, exclude, nextLeg ? { [nextLeg.gigId]: nextLeg.need } : {}, settings.setupMinutes) }));
   const clashDates = perDate.filter((x) => x.conflicts.length).map((x) => x.date);
   const okDates = allDates.filter((d) => !clashDates.includes(d));
   const issues = { conflicts: perDate.flatMap((x) => x.conflicts), tight: perDate.flatMap((x) => x.tight) };
@@ -2108,9 +2157,9 @@ function GigForm({ mode, initial, gigs, profiles, bands, settings = DEFAULT_SETT
       baseFee: money ? parseMoney(f.baseFee) : 0, date: f.date, startTime: f.startTime, endTime,
       bandName: f.bandName.trim(), members: membersN, status: cancelled ? 'cancelled' : f.status,
       issueNote: f.status === 'issue' ? f.issueNote.trim() : '', notes: f.notes,
-      travelMinutes: parseIntSafe(f.travelMinutes, 30),
+      travelMinutes: parseIntSafe(f.travelMinutes, 30), driveMinutes: f.driveMinutes,
     };
-    onSave({ mode: isEdit ? 'edit' : 'create', original: initial, data, venueNote: f.venueNote.trim(), dates: isEdit ? [f.date] : okDates, skipped: isEdit ? [] : clashDates });
+    onSave({ nextLeg, mode: isEdit ? 'edit' : 'create', original: initial, data, venueNote: f.venueNote.trim(), dates: isEdit ? [f.date] : okDates, skipped: isEdit ? [] : clashDates });
   };
 
   const durH = Math.floor(f.duration / 60), durM = f.duration % 60;
@@ -2332,7 +2381,7 @@ function GigForm({ mode, initial, gigs, profiles, bands, settings = DEFAULT_SETT
             <textarea value={f.notes} onChange={(e) => set('notes', e.target.value)} rows={3} placeholder="โน้ตงานนี้ เช่น คีย์เพลง การแต่งกายคืนนี้…" className="w-full px-4 py-3 bg-transparent outline-none text-[15px] resize-none placeholder:text-[#C7C7CC] dark:placeholder:text-[#5A5A5E]" />
             <Sep />
             <Row label="เก็บของ + เดินทาง" icon="directions_car" iconBg="#FF9500">
-              <input inputMode="numeric" value={f.travelMinutes} onChange={(e) => { manualTravel.current = true; set('travelMinutes', e.target.value.replace(/[^\d]/g, '')); }} className={inputCls + ' tnum w-16'} />
+              <input inputMode="numeric" value={f.travelMinutes} onChange={(e) => { manualTravel.current = true; setF((p) => ({ ...p, travelMinutes: e.target.value.replace(/[^\d]/g, ''), driveMinutes: null })); }} className={inputCls + ' tnum w-16'} />
               <span className="text-[#8E8E93] ml-1">นาที</span>
             </Row>
             <div className="px-4 pb-3 -mt-0.5 flex items-start gap-2">
@@ -2952,9 +3001,14 @@ function SettingsSheet({ settings, presets = {}, profiles = {}, onEditVenue = ()
         </div>
         <div className="px-5 pt-2 text-[12px] text-[#8E8E93]">แตะร้านเพื่อแก้โลเคชั่น โน้ตร้าน และค่าเริ่มต้นแต่ละประเภทงาน แล้วเลือกได้ว่าจะใช้กับงานไหนบ้าง</div>
 
-        <GroupLabel>เผื่อเวลาเก็บของ / จอดรถ</GroupLabel>
+        <GroupLabel>เผื่อเวลาเก็บของ / เซ็ตอัพ</GroupLabel>
         <div className="mx-4 rounded-[12px] bg-white dark:bg-[#2C2C2E] overflow-hidden">
-          <Row label="บวกเพิ่มจากเวลาขับรถ" icon="inventory_2" iconBg="#FF9500">
+          <Row label="เซ็ตอัพที่ร้านถัดไป" icon="tune" iconBg="#5856D6">
+            <input inputMode="numeric" value={String(d.setupMinutes)} onChange={(e) => setD((p) => ({ ...p, setupMinutes: parseIntSafe(e.target.value, 0) }))} className={inputCls + ' tnum w-14'} />
+            <span className="text-[#8E8E93] ml-1">นาที</span>
+          </Row>
+          <Sep />
+          <Row label="เก็บของ (บวกจากเวลาขับรถ)" icon="inventory_2" iconBg="#FF9500">
             <input inputMode="numeric" value={String(d.packMinutes)} onChange={(e) => setD((p) => ({ ...p, packMinutes: parseIntSafe(e.target.value, 0) }))} className={inputCls + ' tnum w-14'} />
             <span className="text-[#8E8E93] ml-1">นาที</span>
           </Row>
@@ -3434,12 +3488,12 @@ function App({ user = null, onSignedOut = () => {} }) {
       const prev = findPrevGig(g, allGigs);
       const origin = prev ? routeTargetFromUrl(prev.mapsUrl, ref) : homeTarget(st);
       if (!dest || !origin) { failed++; continue; }
-      try { const r = await fetchDriveMinutes(origin, dest, gigRange(g)[0] - 60); upd[id] = r.minutes + st.packMinutes; }
+      try { const r = await fetchDriveMinutes(origin, dest, gigRange(g)[0] - 60); upd[id] = { travelMinutes: r.minutes + st.packMinutes, driveMinutes: r.minutes }; }
       catch (e) { failed++; }
     }
     if (Object.keys(upd).length) {
       const ts = Date.now();
-      setGigs((p) => p.map((g) => (upd[g.id] !== undefined ? { ...g, travelMinutes: upd[g.id], updatedAt: ts } : g)));
+      setGigs((p) => p.map((g) => (upd[g.id] !== undefined ? { ...g, ...upd[g.id], updatedAt: ts } : g)));
     }
     return { done: Object.keys(upd).length, failed, skipped: Math.max(0, ids.length - 60) };
   };
@@ -3492,6 +3546,30 @@ function App({ user = null, onSignedOut = () => {} }) {
 
   /* ---------- เลยเวลาเลิกแล้ว: งานซ้อมปิดจ๊อบให้เอง, งานมีเงินเด้งหน้าปิดจ๊อบ ("ไว้ทีหลัง" = พักจนเปิดแอปครั้งหน้า) ---------- */
   const [autoSnooze, setAutoSnooze] = useState(false);
+
+  /* ---------- เตือนช่วงต่อร้านที่เสี่ยงไม่ทัน: หลังบันทึกงาน + ครั้งแรกที่เปิดแอปในวันที่มีงาน (แจ้งเฉยๆ ไปคุยกับร้านเอง) ---------- */
+  const legCheckRef = useRef(null);
+  const showLegWarning = (legs, title) => setAction({
+    title,
+    message: legs.map((l) => `${l.level === 'red' ? '🔴' : '🟠'} ${fmtDateShort(l.prev.date)} · ${legText(l, settings)}`).join('\n\n') + '\n\nบันทึกงานไว้แล้ว — ถ้าไม่ทัน ลองคุยกับร้านเรื่องเลื่อนเวลาหรือแคนเซิล',
+    actions: [{ label: 'รับทราบ', bold: true, onClick: () => {} }],
+  });
+  useEffect(() => {
+    const dates = legCheckRef.current;
+    if (!dates || action || sheet) return;
+    legCheckRef.current = null;
+    const set = new Set(dates);
+    const risky = findLegs(gigs, settings).filter((l) => l.level !== 'green' && (set.has(l.prev.date) || set.has(l.next.date)));
+    if (risky.length) showLegWarning(risky, 'เสี่ยงไปร้านถัดไปไม่ทัน');
+  }, [gigs, action, sheet]);
+  useEffect(() => {
+    if (!sync.ready || action || sheet || renewInfo) return;
+    const t = todayStr(), key = 'gigflow.legwarn.day';
+    if (localStorage.getItem(key) === t) return;
+    const risky = findLegs(gigs.filter((g) => g.date === t), settings).filter((l) => l.level !== 'green');
+    try { localStorage.setItem(key, t); } catch (e) {}
+    if (risky.length) showLegWarning(risky, 'คืนนี้มีช่วงต่อร้านที่เสี่ยงไม่ทัน');
+  }, [sync.ready, action, sheet, renewInfo, todayStr()]);
   const endedOpen = gigs.filter((g) => !g.jobClosed && g.status !== 'cancelled' && gigRange(g)[1] <= now).sort(cmpGig);
   useEffect(() => {
     if (!endedOpen.some((g) => !isPaidWork(g))) return;
@@ -3608,8 +3686,11 @@ function App({ user = null, onSignedOut = () => {} }) {
     toast(`${g.venueName}: ${g.status === 'pending' ? 'คอนเฟิร์มแล้ว' : 'ปัญหาเคลียร์แล้ว → คอนเฟิร์ม'}`, 'check_circle');
   };
 
-  const handleSave = ({ mode, original, data, venueNote, dates, skipped = [] }) => {
+  const handleSave = ({ mode, original, data, venueNote, dates, skipped = [], nextLeg }) => {
     const ts = Date.now();
+    // งานถัดไปในคืนเดียวกัน: ใช้เวลาขับจากร้านนี้ที่ฟอร์มคำนวณไว้
+    if (nextLeg) setGigs((p) => p.map((g) => (g.id === nextLeg.gigId ? { ...g, travelMinutes: nextLeg.need, driveMinutes: nextLeg.minutes, updatedAt: ts } : g)));
+    legCheckRef.current = dates;
     if (mode === 'create') {
       const gid = data.gigType === 'regular' ? uid() : null;              // งานประจำ = ชุดเดียวกัน (ใช้ต่อสัญญารายเดือน + แก้ 3 ระดับ)
       const created = dates.map((d) => closeRetro({ ...data, id: uid(), date: d, recurringGroupId: gid, tips: 0, isPaid: false, jobClosed: false, createdAt: ts, updatedAt: ts }));
@@ -3806,7 +3887,7 @@ function App({ user = null, onSignedOut = () => {} }) {
           </button>
         )}
         {tab === 'home' && <HomeView gigs={gigs} now={now} theme={theme} setTheme={setTheme} onAdd={openCreate} onEdit={openDetail} onDemo={loadDemo} goTab={setTab} user={user} sync={sync} onAccount={() => setDrawerOpen(true)} onResolveIssue={resolveIssue} />}
-        {tab === 'schedule' && <ScheduleView gigs={gigs} now={now} theme={theme} setTheme={setTheme} onAdd={openCreate} onEdit={openDetail} onLineShare={handleLineShare} onManageRegular={openRenew} />}
+        {tab === 'schedule' && <ScheduleView gigs={gigs} now={now} theme={theme} setTheme={setTheme} onAdd={openCreate} onEdit={openDetail} onLineShare={handleLineShare} onManageRegular={openRenew} settings={settings} />}
         {tab === 'finance' && <FinanceView gigs={gigs} now={now} theme={theme} setTheme={setTheme} onEdit={openDetail} onMarkPaid={markPaid} onBatch={() => setBatchOpen(true)} onExport={handleExport} onImport={handleImport} onDemo={loadDemo} onClear={clearAll} user={user} openPastCount={openPast.length} onClosePast={askClosePast} />}
       </main>
       <TabBar tab={tab} setTab={setTab} onAdd={() => openCreate()} />
