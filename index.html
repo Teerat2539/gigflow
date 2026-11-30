@@ -17,7 +17,7 @@
 <script>
   /* ===================== เวอร์ชันแอป =====================
      เปลี่ยนเลขนี้ทุกครั้งที่ deploy เวอร์ชันใหม่ — แอปที่เปิดค้างไว้จะเห็นแถบ "มีอัปเดตใหม่" */
-  window.GIGFLOW_VERSION = '1.9.1';
+  window.GIGFLOW_VERSION = '1.9.2';
   window.GIGFLOW_BUILD_DATE = '2026-11-30';
 
   /* ===================== Google Maps (Routes API) =====================
@@ -157,7 +157,7 @@ const APP_VERSION = window.GIGFLOW_VERSION || '0.0.0';
 const APP_BUILD_DATE = window.GIGFLOW_BUILD_DATE || '';
 const MAPS_KEY = (window.GIGFLOW_GOOGLE_MAPS_API_KEY || '').trim();
 const ISSUE_ALERT_DAYS = 2;                         // เตือนงานติดปัญหาเมื่อเหลือ ≤ 2 วัน
-const DEFAULT_SETTINGS = { bands: [], homeMapsUrl: '', packMinutes: 10, setupMinutes: 10, feePresets: [], bandMembers: {}, renewAskedFor: '', trimmedRegular: false, nightRule: false };
+const DEFAULT_SETTINGS = { bands: [], homeMapsUrl: '', packMinutes: 10, setupMinutes: 10, feePresets: [], bandMembers: {}, renewAskedFor: '', trimmedRegular: false, nightRule: false, legTimes: {} };
 const MAX_FEE_PRESETS = 4;
 /** ประเภทงาน */
 const GIG_TYPES = {
@@ -306,8 +306,12 @@ function normalizeSettings(raw) {
   if (r.bandMembers && typeof r.bandMembers === 'object' && !Array.isArray(r.bandMembers)) {
     Object.entries(r.bandMembers).forEach(([k, v]) => { const n = parseInt(v, 10); if (k.trim() && n >= 1 && n <= 99) bandMembers[k.trim()] = n; });
   }
+  const legTimes = {}; // เวลาขับรถร้าน→ร้าน ที่ผู้ใช้ดูจาก Google Maps แล้วใส่เอง (ใช้ซ้ำทุกสัปดาห์)
+  if (r.legTimes && typeof r.legTimes === 'object' && !Array.isArray(r.legTimes)) {
+    Object.entries(r.legTimes).slice(0, 300).forEach(([k, v]) => { const n = parseInt(v, 10); if (k.length <= 300 && n >= 0 && n <= 600) legTimes[k] = n; });
+  }
   return { bands, homeMapsUrl: String(r.homeMapsUrl || '').trim(), packMinutes: isFinite(pack) ? Math.min(Math.max(pack, 0), 180) : DEFAULT_SETTINGS.packMinutes, setupMinutes: isFinite(setup) ? Math.min(Math.max(setup, 0), 180) : DEFAULT_SETTINGS.setupMinutes, feePresets, bandMembers,
-    renewAskedFor: /^\d{4}-\d{2}$/.test(r.renewAskedFor || '') ? r.renewAskedFor : '', trimmedRegular: !!r.trimmedRegular, nightRule: !!r.nightRule };
+    renewAskedFor: /^\d{4}-\d{2}$/.test(r.renewAskedFor || '') ? r.renewAskedFor : '', trimmedRegular: !!r.trimmedRegular, nightRule: !!r.nightRule, legTimes };
 }
 const loadSettings = () => normalizeSettings(loadJSON(KEY_SETTINGS, DEFAULT_SETTINGS));
 
@@ -475,13 +479,15 @@ function findIssues(cand, gigs, excludeIds = new Set(), needAfter = {}, setup = 
     green = ทันสบาย · orange = ขับรถทันแต่ต้องรีบเก็บ/เซ็ตอัพ · red = ขับรถไปไม่ทัน */
 function legInfo(prev, next, st = DEFAULT_SETTINGS) {
   const gap = gigRange(next)[0] - gigRange(prev)[1];
-  const auto = next.driveMinutes !== null && next.driveMinutes !== undefined;
-  // เวลาที่กรอกเอง = "เก็บของ + เดินทาง" จึงหักเวลาเก็บของออกให้เหลือเวลาขับรถ
-  const drive = auto ? next.driveMinutes : Math.max(0, (Number(next.travelMinutes) || 0) - st.packMinutes);
+  const pair = (st.legTimes || {})[legKey(prev, next)];
+  const auto = (next.driveMinutes !== null && next.driveMinutes !== undefined) || pair !== undefined;
+  // ลำดับ: เวลาที่ผู้ใช้ใส่ต่อคู่ร้าน (ดูจาก Google Maps) → Routes API → "เก็บของ + เดินทาง" ที่กรอกในงาน (หักเวลาเก็บของออก)
+  const drive = pair ?? next.driveMinutes ?? Math.max(0, (Number(next.travelMinutes) || 0) - st.packMinutes);
   const need = st.packMinutes + drive + st.setupMinutes;
   const level = gap >= need ? 'green' : gap >= drive ? 'orange' : 'red';
   return { prev, next, gap, drive, auto, need, level };
 }
+const legKey = (a, b) => `${a.venueName.trim().toLowerCase()}→${b.venueName.trim().toLowerCase()}`;
 /** ทุกช่วงต่อร้าน (งานติดกันที่ห่างไม่เกิน 6 ชม.) ของรายการงาน */
 function findLegs(gigs, st) {
   const act = gigs.filter((g) => ACTIVE.has(g.status)).sort(cmpGig);
@@ -498,7 +504,15 @@ const LEG_STYLE = {
   red: { c: '#FF3B30', icon: 'error', label: 'ไปไม่ทัน' },
 };
 const legText = (l, st) => `${l.prev.venueName} → ${l.next.venueName}: ขับรถ ${l.drive} นาที${l.auto ? '' : ' (จากเวลาที่กรอกเอง)'} · ต้องใช้ ${l.need} นาที (เก็บของ ${st.packMinutes} + ขับ ${l.drive} + เซ็ตอัพ ${st.setupMinutes}) · มีเวลา ${l.gap} นาที`;
-function LegRow({ leg, st, className = '' }) {
+function LegRow({ leg, st, className = '', onSetDrive }) {
+  const askDrive = () => {
+    const v = window.prompt(`เวลาขับรถ ${leg.prev.venueName} → ${leg.next.venueName} (นาที) ตามที่ Google Maps แสดง\nใช้กับคู่ร้านนี้ทุกครั้ง · เว้นว่าง = ลบ`, String(leg.drive));
+    if (v === null) return;
+    const t = v.trim();
+    const n = parseInt(t, 10);
+    if (t && !(n >= 0 && n <= 600)) return;
+    onSetDrive(legKey(leg.prev, leg.next), t ? n : null);
+  };
   const S = LEG_STYLE[leg.level];
   const spare = leg.gap - leg.need;
   return (
@@ -507,6 +521,10 @@ function LegRow({ leg, st, className = '' }) {
       <div className="flex-1 min-w-0">
         <span className="font-semibold">{S.label}</span>
         <span className="text-[#8E8E93]"> · ขับรถ {leg.drive} นาที{leg.auto ? '' : ' (กรอกเอง)'} + เก็บของ {st.packMinutes} + เซ็ตอัพ {st.setupMinutes} = {leg.need} นาที · มีเวลา {leg.gap} นาที{spare >= 0 ? ` (เหลือ ${spare})` : ` (ขาด ${-spare})`}</span>
+        <div className="flex gap-2 mt-1">
+          <a href={mapsDirUrl(leg.prev, leg.next)} target="_blank" rel="noopener noreferrer" className="h-7 px-2.5 rounded-full bg-[#767680]/[0.12] text-[#007AFF] dark:text-[#0A84FF] font-semibold inline-flex items-center gap-1"><Icon name="map" size={14} />ดูใน Google Maps</a>
+          {onSetDrive && <button type="button" onClick={askDrive} className="h-7 px-2.5 rounded-full bg-[#767680]/[0.12] text-[#007AFF] dark:text-[#0A84FF] font-semibold inline-flex items-center gap-1"><Icon name="edit" size={14} />ใส่เวลาขับ</button>}
+        </div>
       </div>
     </div>
   );
@@ -1582,11 +1600,11 @@ function HomeView({ gigs, now, theme, setTheme, onAdd, onEdit, onDemo, goTab, us
 /* =====================================================================
    SCHEDULE
    ===================================================================== */
-function ScheduleView({ gigs, now, theme, setTheme, onEdit, onAdd, onLineShare, onManageRegular, settings = DEFAULT_SETTINGS }) {
+function ScheduleView({ gigs, now, theme, setTheme, onEdit, onAdd, onLineShare, onManageRegular, onSetLegTime, settings = DEFAULT_SETTINGS }) {
   const legMap = useMemo(() => new Map(findLegs(gigs, settings).map((l) => [l.next.id, l])), [gigs, settings]);
   const rowsWithLegs = (items) => items.map((g, i) => {
     const leg = i > 0 && legMap.get(g.id);
-    return <React.Fragment key={g.id}>{i > 0 && <Sep />}{leg && leg.prev.id === items[i - 1].id && <><LegRow leg={leg} st={settings} className="pt-2" /><Sep /></>}<GigRow gig={g} now={now} showDate={false} onClick={() => onEdit(g)} /></React.Fragment>;
+    return <React.Fragment key={g.id}>{i > 0 && <Sep />}{leg && leg.prev.id === items[i - 1].id && <><LegRow leg={leg} st={settings} className="pt-2" onSetDrive={onSetLegTime} /><Sep /></>}<GigRow gig={g} now={now} showDate={false} onClick={() => onEdit(g)} /></React.Fragment>;
   });
   const t = todayStr();
   const [view, setView] = useState('calendar');
@@ -3279,7 +3297,6 @@ function Drawer({ onClose, user, sync, issueCount, venueCount, settings, install
             ) : (
               <DrawerRow icon="manage_accounts" color="#007AFF" label="ตั้งค่าล็อกอินด้วย Google" sub="ยังไม่ได้ตั้งค่า — แตะเพื่อดูวิธีทำทีละขั้น" onClick={() => onGoogleSetup(false)} />
             )}
-            {!MAPS_KEY && <><Sep /><DrawerRow icon="directions_car" color="#34C759" label="เวลาเดินทางจาก Google Maps" sub="ยังไม่ได้ใส่คีย์ — ตอนนี้ใช้เวลาที่กรอกเอง · แตะเพื่อดูวิธีทำ" onClick={() => onGoogleSetup(true)} /></>}
           </div>
 
           <div className="mt-6 px-5 text-center">
@@ -3524,6 +3541,7 @@ function App({ user = null, onSignedOut = () => {} }) {
     }
     return { done: Object.keys(upd).length, failed, skipped: Math.max(0, ids.length - 60) };
   };
+  const setLegTime = (key, minutes) => setSettings((s) => { const legTimes = { ...(s.legTimes || {}) }; if (minutes === null) delete legTimes[key]; else legTimes[key] = minutes; return { ...s, legTimes }; });
   const saveSettings = (newSettings) => { setSettings(newSettings); setSettingsOpen(false); toast('บันทึกการตั้งค่าแล้ว'); };
 
   /* ---------- เติมเวลาขับรถจาก Google ให้ช่วงต่อร้านที่ยังเป็นเวลากรอกเอง (รวมงานที่บันทึกไว้ก่อนมีคีย์) ---------- */
@@ -3941,7 +3959,7 @@ function App({ user = null, onSignedOut = () => {} }) {
           </button>
         )}
         {tab === 'home' && <HomeView gigs={gigs} now={now} theme={theme} setTheme={setTheme} onAdd={openCreate} onEdit={openDetail} onDemo={loadDemo} goTab={setTab} user={user} sync={sync} onAccount={() => setDrawerOpen(true)} onResolveIssue={resolveIssue} />}
-        {tab === 'schedule' && <ScheduleView gigs={gigs} now={now} theme={theme} setTheme={setTheme} onAdd={openCreate} onEdit={openDetail} onLineShare={handleLineShare} onManageRegular={openRenew} settings={settings} />}
+        {tab === 'schedule' && <ScheduleView gigs={gigs} now={now} theme={theme} setTheme={setTheme} onAdd={openCreate} onEdit={openDetail} onLineShare={handleLineShare} onManageRegular={openRenew} onSetLegTime={setLegTime} settings={settings} />}
         {tab === 'finance' && <FinanceView gigs={gigs} now={now} theme={theme} setTheme={setTheme} onEdit={openDetail} onMarkPaid={markPaid} onBatch={() => setBatchOpen(true)} onExport={handleExport} onImport={handleImport} onDemo={loadDemo} onClear={clearAll} user={user} openPastCount={openPast.length} onClosePast={askClosePast} />}
       </main>
       <TabBar tab={tab} setTab={setTab} onAdd={() => openCreate()} />
