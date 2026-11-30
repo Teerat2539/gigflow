@@ -17,7 +17,7 @@
 <script>
   /* ===================== เวอร์ชันแอป =====================
      เปลี่ยนเลขนี้ทุกครั้งที่ deploy เวอร์ชันใหม่ — แอปที่เปิดค้างไว้จะเห็นแถบ "มีอัปเดตใหม่" */
-  window.GIGFLOW_VERSION = '1.11.1';
+  window.GIGFLOW_VERSION = '1.11.2';
   window.GIGFLOW_BUILD_DATE = '2026-11-30';
 
   /* เก็บ event ติดตั้งแอป (Chrome/Android/คอมพิวเตอร์) ไว้ใช้กับปุ่ม "ติดตั้งแอป" ในเมนู */
@@ -517,7 +517,7 @@ function LegRow({ leg, st, className = '', onSetDrive }) {
       <div className="flex-1 min-w-0">
         <span className="font-semibold">{S.label}</span>
         <span className="font-semibold text-[#5856D6] dark:text-[#A5A3FF]"> · ออกจาก {leg.prev.venueName} ก่อน {absToTime(gigRange(leg.next)[0] - st.setupMinutes - leg.drive)}</span>
-        <span className="text-[#8E8E93]"> · ขับรถ {leg.drive} นาที{leg.auto ? '' : ' (กรอกเอง)'} + เก็บของ {st.packMinutes} + เซ็ตอัพ {st.setupMinutes} = {leg.need} นาที · มีเวลา {leg.gap} นาที{spare >= 0 ? ` (เหลือ ${spare})` : ` (ขาด ${-spare})`}</span>
+        <span className="text-[#8E8E93]"> · ขับรถ {leg.drive} นาที{manualTag(leg.auto, leg.prev, leg.next, st)} + เก็บของ {st.packMinutes} + เซ็ตอัพ {st.setupMinutes} = {leg.need} นาที · มีเวลา {leg.gap} นาที{spare >= 0 ? ` (เหลือ ${spare})` : ` (ขาด ${-spare})`}</span>
         <div className="flex gap-2 mt-1">
           <a href={mapsDirUrl(leg.prev, leg.next)} target="_blank" rel="noopener noreferrer" className="h-7 px-2.5 rounded-full bg-[#767680]/[0.12] text-[#007AFF] dark:text-[#0A84FF] font-semibold inline-flex items-center gap-1"><Icon name="map" size={14} />ดูใน Google Maps</a>
           {onSetDrive && <button type="button" onClick={askDrive} className="h-7 px-2.5 rounded-full bg-[#767680]/[0.12] text-[#007AFF] dark:text-[#0A84FF] font-semibold inline-flex items-center gap-1"><Icon name="edit" size={14} />ใส่เวลาขับ</button>}
@@ -527,6 +527,16 @@ function LegRow({ leg, st, className = '', onSetDrive }) {
   );
 }
 
+/** ทำไมยังเป็นเวลากรอกเอง — from = ร้านก่อนหน้า หรือ null (ออกจากบ้าน) */
+function manualWhy(from, to, st) {
+  if (!ROUTE_KEY) return 'ยังไม่ใส่คีย์';
+  const ref = homeLatLng(st);
+  if (!from && !homeTarget(st)) return 'ยังไม่ตั้งตำแหน่งบ้าน';
+  if (from && !routeTargetFromUrl(from.mapsUrl, ref)) return `${from.venueName} ไม่มีพิกัด`;
+  if (!routeTargetFromUrl(to.mapsUrl, ref)) return `${to.venueName} ไม่มีพิกัด`;
+  return 'คำนวณไม่สำเร็จ';
+}
+const manualTag = (auto, from, to, st) => (auto ? '' : ` (กรอกเอง · ${manualWhy(from, to, st)})`);
 /** เวลาที่ต้องออก = เริ่มงาน − เซ็ตอัพ − ขับรถ · ร้านแรกของคืนออกจากบ้าน ร้านถัดไปออกจากร้านก่อนหน้า */
 function leaveInfo(g, gigs, st = DEFAULT_SETTINGS) {
   if (!ACTIVE.has(g.status)) return null;
@@ -534,14 +544,14 @@ function leaveInfo(g, gigs, st = DEFAULT_SETTINGS) {
   const l = prev ? legInfo(prev, g, st) : null;
   const drive = l ? l.drive : (g.driveMinutes ?? Math.max(0, (Number(g.travelMinutes) || 0) - st.packMinutes));
   const auto = l ? l.auto : g.driveMinutes !== null && g.driveMinutes !== undefined;
-  return { from: prev ? prev.venueName : 'บ้าน', home: !prev, drive, auto, at: gigRange(g)[0] - st.setupMinutes - drive };
+  return { from: prev ? prev.venueName : 'บ้าน', home: !prev, drive, auto, at: gigRange(g)[0] - st.setupMinutes - drive, tag: manualTag(auto, prev, g, st) };
 }
 const leaveText = (x) => `ออกจาก${x.home ? 'บ้าน' : ` ${x.from} `}ก่อน ${absToTime(x.at)}`;
 function LeaveHomeRow({ info, st }) {
   return (
     <div className="flex items-center gap-2 px-4 pt-2 pb-1.5 text-[12px] leading-snug text-[#5856D6] dark:text-[#A5A3FF]">
       <Icon name="home" size={16} className="shrink-0" />
-      <span><b>{leaveText(info)}</b><span className="text-[#8E8E93]"> · ขับรถ {info.drive} นาที{info.auto ? '' : ' (กรอกเอง)'} + เซ็ตอัพ {st.setupMinutes}</span></span>
+      <span><b>{leaveText(info)}</b><span className="text-[#8E8E93]"> · ขับรถ {info.drive} นาที{info.tag} + เซ็ตอัพ {st.setupMinutes}</span></span>
     </div>
   );
 }
@@ -2530,7 +2540,7 @@ function GigDetail({ gig, gigs = [], settings = DEFAULT_SETTINGS, profile, now, 
               <button onClick={() => openUrl(mapsPlaceUrl(gig))} className="text-[13px] font-semibold text-[#007AFF] dark:text-[#0A84FF] flex items-center gap-0.5"><Icon name="near_me" size={15} />นำทาง</button>
             </div>
           </DetailRow>
-          {(() => { const x = leaveInfo(gig, gigs, settings); return x && <DetailRow icon="directions_car" color="#FF9500" label="ต้องออก"><b>{leaveText(x)}</b><div className="text-[13px] text-[#8E8E93]">ขับรถ {x.drive} นาที{x.auto ? '' : ' (กรอกเอง)'} + เซ็ตอัพ {settings.setupMinutes} นาที</div></DetailRow>; })()}
+          {(() => { const x = leaveInfo(gig, gigs, settings); return x && <DetailRow icon="directions_car" color="#FF9500" label="ต้องออก"><b>{leaveText(x)}</b><div className="text-[13px] text-[#8E8E93]">ขับรถ {x.drive} นาที{x.tag} + เซ็ตอัพ {settings.setupMinutes} นาที</div></DetailRow>; })()}
           {profile && profile.note && <DetailRow icon="sticky_note_2" color="#FF9500" label="โน้ตของร้าน"><span className="whitespace-pre-wrap">{profile.note}</span></DetailRow>}
           {gig.notes && <DetailRow icon="edit_note" color="#8E8E93" label="โน้ตงานนี้"><span className="whitespace-pre-wrap">{gig.notes}</span></DetailRow>}
           <button onClick={() => openUrl(calendarUrl(gig))} className="w-full flex items-center gap-3 px-4 py-2.5 text-left text-[15px] text-[#007AFF] dark:text-[#0A84FF]"><span className="w-[30px] h-[30px] rounded-[8px] flex items-center justify-center text-white shrink-0 bg-[#007AFF]"><Icon name="event" size={18} /></span>เพิ่มลง Google Calendar</button>
