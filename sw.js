@@ -2,7 +2,7 @@
    - หน้าแอป (index.html): โหลดจากเน็ตก่อน → ได้เวอร์ชันล่าสุดเสมอ, ถ้าออฟไลน์ใช้สำเนาในเครื่อง
    - ไลบรารี/ฟอนต์/ไอคอน: ใช้สำเนาในเครื่องทันที แล้วอัปเดตเบื้องหลัง
    - ไม่แตะคำขอล็อกอินและข้อมูล (Google Sign-In, Google Drive, Routes API) */
-const CACHE = 'gigflow-cache-v2';
+const CACHE = 'gigflow-cache-v3';
 const CORE = ['./', './index.html', './manifest.json', './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png'];
 const CACHEABLE_HOSTS = ['unpkg.com', 'cdn.tailwindcss.com', 'fonts.googleapis.com', 'fonts.gstatic.com'];
 
