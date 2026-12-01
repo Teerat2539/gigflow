@@ -17,8 +17,8 @@
 <script>
   /* ===================== เวอร์ชันแอป =====================
      เปลี่ยนเลขนี้ทุกครั้งที่ deploy เวอร์ชันใหม่ — แอปที่เปิดค้างไว้จะเห็นแถบ "มีอัปเดตใหม่" */
-  window.GIGFLOW_VERSION = '1.11.2';
-  window.GIGFLOW_BUILD_DATE = '2026-11-30';
+  window.GIGFLOW_VERSION = '1.12.0';
+  window.GIGFLOW_BUILD_DATE = '2026-12-01';
 
   /* เก็บ event ติดตั้งแอป (Chrome/Android/คอมพิวเตอร์) ไว้ใช้กับปุ่ม "ติดตั้งแอป" ในเมนู */
   window.addEventListener('beforeinstallprompt', function (e) {
@@ -3103,8 +3103,71 @@ function SettingsSheet({ settings, presets = {}, profiles = {}, onEditVenue = ()
           </div>
         </div>
         <div className="px-5 pt-2 text-[12.5px] text-[#8E8E93] leading-snug">ฟรี ไม่ต้องใช้บัตร · คำนวณได้วันละ 2,000 ครั้ง · <b>เป็นเวลาตอนถนนโล่ง ไม่รวมรถติด</b> ช่วงเย็นควรเผื่อเพิ่ม<br />วิธีขอคีย์: สมัครที่ <a href="https://account.heigit.org" target="_blank" rel="noopener noreferrer" className="text-[#007AFF] dark:text-[#0A84FF] font-semibold">account.heigit.org</a> (ผู้ให้บริการ OpenRouteService) › ยืนยันอีเมล › ล็อกอิน › สร้าง API key แผน Standard (ฟรี) › คัดลอกคีย์มาวางที่นี่ · คีย์เก็บในบัญชีของคุณ ไม่อยู่ในหน้าเว็บ</div>
+        <RouteCheck orsKey={d.orsKey} home={home} profiles={profiles} />
       </div>
     </Sheet>
+  );
+}
+
+/** ตรวจคีย์ + ตำแหน่งที่แอปอ่านได้ของบ้าน/ทุกร้าน พร้อมเวลาขับจากบ้าน — กดดูหมุดเทียบกับ Google Maps ได้ */
+function RouteCheck({ orsKey, home, profiles }) {
+  const [res, setRes] = useState(null);
+  const pin = (c) => `https://www.google.com/maps/search/?api=1&query=${c[1]},${c[0]}`;
+  const run = async () => {
+    ROUTE_KEY = (orsKey || '').trim(); // ใช้คีย์ในช่อง (ยังไม่ต้องกดบันทึก) — App จะตั้งค่ากลับตอน render ครั้งถัดไป
+    const out = { key: null, home: null, rows: [], busy: true };
+    const show = () => setRes({ ...out, rows: [...out.rows] });
+    try { await check(out, show); } finally { out.busy = false; show(); }
+  };
+  const check = async (out, show) => {
+    show();
+    if (!ROUTE_KEY) { out.key = { ok: false, text: 'ยังไม่ได้ใส่คีย์' }; return show(); }
+    try { await orsGet(`${ORS}/pelias/v1/search?${new URLSearchParams({ text: 'กรุงเทพมหานคร', 'boundary.country': 'TH', size: '1' })}`); out.key = { ok: true, text: 'คีย์ใช้งานได้' }; }
+    catch (e) { out.key = { ok: false, text: routeErrorText(e) }; return show(); }
+    const ref = homeLatLng({ homeMapsUrl: home });
+    const hw = toWaypoint(resolveMapRef(home, null));
+    if (!hw) { out.home = { ok: false, text: home ? 'อ่านตำแหน่งบ้านไม่ได้' : 'ยังไม่ได้ตั้งตำแหน่งบ้าน' }; return show(); }
+    try { out.home = { ok: true, c: await toLngLat(hw) }; } catch (e) { out.home = { ok: false, text: routeErrorText(e) }; return show(); }
+    show();
+    // shortcut: เช็กแค่ 35 ร้านแรก (โควตา 40 ครั้ง/นาที) — ถ้าร้านเยอะกว่านี้ค่อยแบ่งรอบ
+    const list = Object.values(profiles).slice(0, 35);
+    for (const p of list) {
+      const w = p.mapsUrl ? routeTargetFromUrl(p.mapsUrl, ref) : null;
+      const row = { name: p.name };
+      if (!w) row.err = p.mapsUrl ? mapRefStatus(p.mapsUrl, ref).text : 'ยังไม่มีโลเคชั่น';
+      else {
+        try { row.c = await toLngLat(w); const r = await fetchDriveMinutes(hw, w); row.min = r.minutes; row.km = r.km; }
+        catch (e) { row.err = routeErrorText(e); if (e && (e.code === 'quota' || e.code === 'bad-key')) { out.rows.push(row); break; } }
+      }
+      out.rows.push(row);
+      show();
+    }
+  };
+  const ok = (b) => <Icon name={b ? 'check_circle' : 'error'} size={16} fill className={b ? 'st-confirmed shrink-0' : 'st-issue shrink-0'} />;
+  const link = 'text-[#007AFF] dark:text-[#0A84FF] font-semibold';
+  return (
+    <>
+      <div className="px-4 pt-3"><button onClick={run} disabled={!!(res && res.busy)} className="w-full h-11 rounded-[12px] bg-white dark:bg-[#2C2C2E] text-[15px] font-semibold text-[#5856D6] dark:text-[#A5A3FF] flex items-center justify-center gap-1.5"><Icon name="fact_check" size={18} />ตรวจคีย์และพิกัดทุกร้าน</button></div>
+      {res && (
+        <div className="mx-4 mt-2 rounded-[12px] bg-white dark:bg-[#2C2C2E] px-4 py-2 text-[13px] space-y-2">
+          {res.key && <div className="flex items-center gap-1.5">{ok(res.key.ok)}{res.key.text}</div>}
+          {res.home && <div className="flex items-center gap-1.5 flex-wrap">{ok(res.home.ok)}บ้าน{res.home.ok ? <>: {res.home.c[1].toFixed(5)}, {res.home.c[0].toFixed(5)} · <a href={pin(res.home.c)} target="_blank" rel="noopener noreferrer" className={link}>ดูหมุด</a></> : ` — ${res.home.text}`}</div>}
+          {res.rows.map((r) => (
+            <div key={r.name} className="border-t border-black/5 dark:border-white/10 pt-2">
+              <div className="flex items-center gap-1.5 font-semibold">{ok(!r.err)}<span className="truncate">{r.name}</span></div>
+              {r.err ? <div className="st-issue pl-[22px]">{r.err}</div> : (
+                <div className="pl-[22px] text-[#8E8E93]">
+                  {r.c[1].toFixed(5)}, {r.c[0].toFixed(5)} · จากบ้าน <b className="text-black dark:text-white">{r.min} นาที</b> ({r.km} กม.)<br />
+                  <a href={pin(r.c)} target="_blank" rel="noopener noreferrer" className={link}>ดูหมุด</a> · <a href={`https://www.google.com/maps/dir/?api=1&origin=${res.home.c[1]},${res.home.c[0]}&destination=${r.c[1]},${r.c[0]}&travelmode=driving`} target="_blank" rel="noopener noreferrer" className={link}>เทียบเวลากับ Google Maps</a>
+                </div>
+              )}
+            </div>
+          ))}
+          {res.busy && <div className="text-[#8E8E93]">กำลังตรวจ…</div>}
+          {!res.busy && res.rows.length > 0 && <div className="text-[12px] text-[#8E8E93] border-t border-black/5 dark:border-white/10 pt-2">ถ้า "ดูหมุด" ไม่ตรงร้าน = พิกัดผิด ให้แก้ Plus Code ของร้านนั้น · ถ้าหมุดตรงแต่เวลาน้อยกว่า Google Maps = เพราะไม่รวมรถติด</div>}
+        </div>
+      )}
+    </>
   );
 }
 
@@ -3590,7 +3653,7 @@ function App({ user = null, onSignedOut = () => {} }) {
       for (const g of gigs) {
         if (!ACTIVE.has(g.status) || gigRange(g)[1] < since) continue;
         const prev = findPrevGig(g, gigs);   // ร้านแรกของคืน = จากบ้าน, ร้านถัดไป = จากร้านก่อนหน้า
-        const sig = `${prev ? prev.mapsUrl : 'home:' + settings.homeMapsUrl}>${g.mapsUrl}`;
+        const sig = `v2|${prev ? prev.mapsUrl : 'home:' + settings.homeMapsUrl}>${g.mapsUrl}`; // v2: ล้างค่าที่คำนวณด้วยวิธีค้นตำแหน่งแบบเก่า (1.11.0) ให้คำนวณใหม่
         if (g.driveSig === sig || legTried.current.has(g.id + sig)) continue;
         const from = prev ? routeTargetFromUrl(prev.mapsUrl, ref) : homeTarget(settings);
         const to = routeTargetFromUrl(g.mapsUrl, ref);
@@ -3656,8 +3719,9 @@ function App({ user = null, onSignedOut = () => {} }) {
     setSettings((st) => ({ ...st, nightRule: true }));
   }, [sync.ready, settings.nightRule]);
 
-  /* ---------- เลยเวลาเลิกแล้ว: งานซ้อมปิดจ๊อบให้เอง, งานมีเงินเด้งหน้าปิดจ๊อบ ("ไว้ทีหลัง" = พักจนเปิดแอปครั้งหน้า) ---------- */
-  const [autoSnooze, setAutoSnooze] = useState(false);
+  /* ---------- เลยเวลาเลิกแล้ว: งานซ้อมปิดจ๊อบให้เอง, งานมีเงินเด้งหน้าปิดจ๊อบเฉพาะงานที่เพิ่งจบใน 24 ชม. ("ไว้ทีหลัง" = ไม่เด้งงานนั้นอีก ปิดเองได้จากหน้ารายละเอียดงาน) ---------- */
+  const [snoozed, setSnoozed] = useState(() => { try { return JSON.parse(localStorage.getItem('gigflow.closeSnooze')) || []; } catch (e) { return []; } });
+  const snoozeClose = (id) => setSnoozed((p) => { const n = [...p.slice(-200), id]; try { localStorage.setItem('gigflow.closeSnooze', JSON.stringify(n)); } catch (e) {} return n; });
 
   /* ---------- เตือนช่วงต่อร้านที่เสี่ยงไม่ทัน: หลังบันทึกงาน + ครั้งแรกที่เปิดแอปในวันที่มีงาน (แจ้งเฉยๆ ไปคุยกับร้านเอง) ---------- */
   const legCheckRef = useRef(null);
@@ -3688,8 +3752,8 @@ function App({ user = null, onSignedOut = () => {} }) {
     const ts = Date.now();
     setGigs((p) => p.map((g) => (!isPaidWork(g) && !g.jobClosed && g.status !== 'cancelled' && gigRange(g)[1] <= now ? { ...g, jobClosed: true, isPaid: false, updatedAt: ts } : g)));
   }, [now, gigs]);
-  const autoQueue = endedOpen.filter(isPaidWork);
-  const autoCloseGig = !autoSnooze && !sheet && !detailId && !closeJobId && !renewInfo && !action ? autoQueue[0] : null;
+  const autoQueue = endedOpen.filter((g) => isPaidWork(g) && gigRange(g)[1] > now - 24 * 60 && !snoozed.includes(g.id));
+  const autoCloseGig = !sheet && !detailId && !closeJobId && !renewInfo && !action ? autoQueue[0] : null;
 
   /* ---------- งานประจำรายเดือน: ตัดคิวเดิมที่เกินเดือนนี้ (ครั้งเดียว) + ถามต่อสัญญาทุกสิ้นเดือน ---------- */
   const promptedRef = useRef(false);
@@ -4019,7 +4083,7 @@ function App({ user = null, onSignedOut = () => {} }) {
       {detailGig && <GigDetail gig={detailGig} gigs={gigs} settings={settings} profile={profiles[detailGig.venueName]} now={now} onClose={() => setDetailId(null)} onEdit={() => openEdit(detailGig)} onCopy={() => openCopy(detailGig)} onCloseJob={(g) => setCloseJobId(g.id)} onCancel={cancelGig} onRestore={restoreGig} onResolve={resolveIssue} />}
       {sheet && <GigForm key={sheet.key} mode={sheet.mode} initial={sheet.gig} gigs={gigs} profiles={profiles} bands={bands} settings={settings} onUpdateSettings={(patch) => setSettings((st) => normalizeSettings({ ...st, ...patch }))} onClose={() => setSheet(null)} onSave={handleSave} onDelete={handleDelete} toast={toast} />}
       {closeJobGig && <CloseJobSheet gig={closeJobGig} onClose={() => setCloseJobId(null)} onSave={saveCloseJob} />}
-      {autoCloseGig && <CloseJobSheet key={autoCloseGig.id} auto remaining={autoQueue.length - 1} gig={autoCloseGig} onClose={() => setAutoSnooze(true)} onSave={saveCloseJob} />}
+      {autoCloseGig && <CloseJobSheet key={autoCloseGig.id} auto remaining={autoQueue.length - 1} gig={autoCloseGig} onClose={() => snoozeClose(autoCloseGig.id)} onSave={saveCloseJob} />}
       {venueEdit && profiles[venueEdit] && <VenueDefaultsSheet profile={profiles[venueEdit]} gigs={gigs} settings={settings} onClose={() => setVenueEdit(null)} onApply={applyVenueDefaults} />}
       {renewInfo && <RenewSheet target={renewInfo.target} candidates={renewInfo.candidates} onConfirm={confirmRenew} onSkip={skipRenew} />}
       {venueSheetOpen && <VenueSheet presets={presets} onClose={() => setVenueSheetOpen(false)} onDelete={askDeleteVenue} />}
