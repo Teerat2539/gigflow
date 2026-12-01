@@ -17,7 +17,7 @@
 <script>
   /* ===================== เวอร์ชันแอป =====================
      เปลี่ยนเลขนี้ทุกครั้งที่ deploy เวอร์ชันใหม่ — แอปที่เปิดค้างไว้จะเห็นแถบ "มีอัปเดตใหม่" */
-  window.GIGFLOW_VERSION = '1.12.0';
+  window.GIGFLOW_VERSION = '1.14.0';
   window.GIGFLOW_BUILD_DATE = '2026-12-01';
 
   /* เก็บ event ติดตั้งแอป (Chrome/Android/คอมพิวเตอร์) ไว้ใช้กับปุ่ม "ติดตั้งแอป" ในเมนู */
@@ -1236,7 +1236,21 @@ function PageHeader({ title, subtitle, right, logo }) {
   );
 }
 
+/* ---------- ปุ่มย้อนกลับ (Android/ปัดขอบจอ): ปิดหน้าต่างบนสุดทีละชั้น ---------- */
+const backStack = []; // ตัวปิดของหน้าต่างที่เปิดอยู่ บนสุดอยู่ท้าย
+function useBackClose(onClose, active = true) {
+  const ref = useRef(onClose);
+  ref.current = onClose;
+  useEffect(() => {
+    if (!active) return;
+    const h = () => ref.current();
+    backStack.push(h);
+    return () => { const i = backStack.lastIndexOf(h); if (i >= 0) backStack.splice(i, 1); };
+  }, [active]);
+}
+
 function Sheet({ onClose, children, z = 50, full }) {
+  useBackClose(onClose);
   useEffect(() => {
     const prev = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
@@ -1256,6 +1270,7 @@ function Sheet({ onClose, children, z = 50, full }) {
 }
 
 function ActionSheet({ config, onClose }) {
+  useBackClose(() => { config?.onCancel?.(); onClose(); }, !!config);
   if (!config) return null;
   const dismiss = () => { config.onCancel?.(); onClose(); };
   return (
@@ -1445,7 +1460,7 @@ function EmptyState({ icon, title, text, children }) {
 /* =====================================================================
    HOME
    ===================================================================== */
-function TodayWidget({ gigs, now, onEdit, onAdd, onDemo, settings = DEFAULT_SETTINGS }) {
+function TodayWidget({ gigs, now, onEdit, onAdd, onDemo, settings = DEFAULT_SETTINGS, profiles = {} }) {
   const today = todayStr();
   const yest = addDays(today, -1);
   const active = gigs.filter((g) => g.status !== 'cancelled');
@@ -1479,70 +1494,68 @@ function TodayWidget({ gigs, now, onEdit, onAdd, onDemo, settings = DEFAULT_SETT
   const navUrl = !goHome ? mapsDirUrl(null, focus) : isShortMapsLink(settings.homeMapsUrl) ? settings.homeMapsUrl.trim() : mapsDirUrl(null, { venueName: 'บ้าน', mapsUrl: settings.homeMapsUrl });
   const focusLeave = leaveInfo(focus, gigs, settings);
 
-  let countdown;
-  if (now >= fe) countdown = 'เล่นจบแล้ว';
-  else if (now >= fs) countdown = `กำลังเล่น · เหลืออีก ${fmtDur(fe - now)}`;
-  else if (fs - now < 24 * 60) countdown = `เริ่มในอีก ${fmtDur(fs - now)}`;
-  else countdown = `อีก ${dayNum(day) - dayNum(today)} วัน`;
+  // ตัวใหญ่สุด = สิ่งที่ต้องทำถัดไป: เวลาออกเดินทาง → กำลังเล่น → จบแล้ว
+  const leaveAt = focusLeave ? focusLeave.at : null;
+  let kicker, big, sub;
+  if (now >= fe) { kicker = goHome ? 'เล่นร้านสุดท้ายจบแล้ว' : 'เล่นจบแล้ว'; big = goHome ? 'กลับบ้าน' : `${focus.startTime}–${focus.endTime}`; sub = ''; }
+  else if (now >= fs) { kicker = 'กำลังเล่น'; big = `เหลือ ${fmtDur(fe - now)}`; sub = `เลิก ${focus.endTime}`; }
+  else if (leaveAt !== null && now < leaveAt) { kicker = focusLeave.home ? 'ออกจากบ้าน' : `ออกจาก ${focusLeave.from}`; big = absToTime(leaveAt); sub = leaveAt - now < 24 * 60 ? `อีก ${fmtDur(leaveAt - now)}` : `อีก ${dayNum(day) - dayNum(today)} วัน`; }
+  else if (leaveAt !== null) { kicker = 'ถึงเวลาออกแล้ว'; big = `เริ่ม ${focus.startTime}`; sub = `อีก ${fmtDur(fs - now)}`; }
+  else { kicker = 'เริ่มเล่น'; big = focus.startTime; sub = fs - now < 24 * 60 ? `อีก ${fmtDur(fs - now)}` : `อีก ${dayNum(day) - dayNum(today)} วัน`; }
   const header = day === today ? 'งานคืนนี้' : day === yest ? 'งานกะดึก (เมื่อคืน)' : `งานถัดไป · ${relDay(day)}`;
+  const note = [focus.notes, profiles[focus.venueName]?.note].filter(Boolean).join(' · ');
+  const firstLeave = multi ? leaveInfo(dayGigs[0], gigs, settings) : null;
 
   return (
     <div className="mx-4 rounded-[22px] overflow-hidden text-white shadow-[0_10px_30px_-10px_rgba(49,46,129,0.6)]" style={{ background: 'linear-gradient(145deg,#312E81 0%,#1E1B4B 100%)' }}>
       <div className="p-5 pb-4 relative">
         <div className="absolute -right-10 -top-10 w-40 h-40 rounded-full bg-white/[0.06]" />
-        <div className="absolute right-6 top-14 w-24 h-24 rounded-full bg-[#34C759]/[0.08]" />
         <div className="flex items-center justify-between relative">
-          <div className="flex items-center gap-1.5 text-[13px] font-semibold text-white/70 uppercase tracking-wide">
-            <Icon name="graphic_eq" size={18} />{header}
-          </div>
-          {multi && <span className="text-[11px] font-bold px-2 py-[3px] rounded-full bg-[#FF9500] text-white flex items-center gap-1"><Icon name="storefront" size={13} />{isNowDay ? 'คืนนี้' : 'คืนนั้น'} {dayGigs.length} ร้าน</span>}
+          <div className="flex items-center gap-1.5 text-[13px] font-semibold text-white/70 tracking-wide"><Icon name="graphic_eq" size={18} />{header}</div>
+          {multi && <span className="text-[11px] font-bold px-2 py-[3px] rounded-full bg-[#FF9500] text-white flex items-center gap-1"><Icon name="storefront" size={13} />{dayGigs.length} ร้าน</span>}
         </div>
-        <button onClick={() => onEdit(focus)} className="block text-left mt-2 relative w-full">
-          <div className="text-[26px] font-bold leading-tight tracking-tight truncate">{focus.venueName}</div>
-          <div className="flex items-center gap-2 mt-1 text-[15px] text-white/85 tnum flex-wrap">
-            <span className="font-semibold">{focus.startTime} – {focus.endTime}</span>
-            {isOvernight(focus) && <span className="text-[11px] font-bold px-1.5 py-[1px] rounded bg-white/15 flex items-center gap-0.5"><Icon name="bedtime" size={12} />ข้ามคืน</span>}
-            {focus.bandName && <span className="text-white/70">· {focus.bandName}</span>}
+        <div className="relative mt-3">
+          <div className="text-[13px] font-semibold text-[#FFD60A]">{kicker}</div>
+          <div className="flex items-baseline gap-3 flex-wrap">
+            <span className="text-[44px] font-bold leading-none tracking-tight tnum">{big}</span>
+            {sub && <span className="text-[15px] text-white/75 tnum">{sub}</span>}
           </div>
-          <div className="flex items-center gap-2 mt-3 flex-wrap">
-            <span className="text-[12px] font-semibold px-2.5 py-[3px] rounded-full flex items-center gap-1" style={{ background: STATUS[focus.status].color + '33', color: focus.status === 'pending' ? '#FFE066' : '#fff' }}>
-              <span className="w-1.5 h-1.5 rounded-full" style={{ background: STATUS[focus.status].color }} />{STATUS[focus.status].label}
-            </span>
-            <span className="text-[12px] text-white/75 flex items-center gap-1"><Icon name="timer" size={14} />{countdown}</span>
-            {focusLeave && now < fs && <span className="text-[12px] font-semibold text-[#FFD60A] flex items-center gap-1"><Icon name="directions_car" size={14} />{leaveText(focusLeave)}</span>}
+          {focusLeave && now < fs && leaveAt !== null && now < leaveAt && <div className="text-[12px] text-white/60 mt-1">ขับรถ {focusLeave.drive} นาที{focusLeave.tag} + เซ็ตอัพ {settings.setupMinutes}</div>}
+        </div>
+        <button onClick={() => onEdit(focus)} className="block text-left mt-4 relative w-full rounded-[14px] bg-white/[0.08] px-3.5 py-2.5 active:bg-white/[0.12]">
+          <div className="flex items-center gap-2">
+            <span className="text-[18px] font-bold truncate flex-1">{focus.venueName}</span>
+            {focus.status !== 'confirmed' && <span className="text-[11px] font-semibold px-2 py-[2px] rounded-full shrink-0" style={{ background: STATUS[focus.status].color + '33', color: focus.status === 'pending' ? '#FFE066' : '#fff' }}>{STATUS[focus.status].label}</span>}
+            <Icon name="chevron_right" size={18} className="text-white/40 shrink-0" />
           </div>
+          <div className="text-[13px] text-white/75 tnum">{focus.startTime}–{focus.endTime}{isOvernight(focus) ? ' (ข้ามคืน)' : ''}{focus.bandName ? ` · ${focus.bandName}` : ''}</div>
+          {note && <div className="text-[13px] text-white/90 mt-1 flex items-start gap-1"><Icon name="sticky_note_2" size={15} className="shrink-0 mt-[2px] text-[#FFD60A]" /><span className="line-clamp-2">{note}</span></div>}
         </button>
 
         {multi && (
-          <div className="mt-4 rounded-[14px] bg-white/[0.08] divide-y divide-white/10 relative">
+          <div className="mt-3 relative text-[13px] tnum">
+            {firstLeave && firstLeave.home && <div className="flex items-center gap-2 text-white/60 pb-1"><Icon name="home" size={15} className="w-5 shrink-0" />ออกจากบ้าน {absToTime(firstLeave.at)}</div>}
             {dayGigs.map((g, i) => {
-              const [gs, ge] = gigRange(g);
-              const done = isNowDay && now >= ge;
+              const done = isNowDay && now >= gigRange(g)[1];
+              const x = i > 0 ? leaveInfo(g, gigs, settings) : null;
               return (
-                <div key={g.id} className={`flex items-center gap-2.5 px-3 py-2 ${done ? 'opacity-50' : ''}`}>
-                  {done
-                    ? <span className="w-5 h-5 rounded-full flex items-center justify-center bg-white/25"><Icon name="check" size={14} /></span>
-                    : <span className="w-5 h-5 rounded-full text-[11px] font-bold flex items-center justify-center" style={{ background: STATUS[g.status].color, color: g.status === 'pending' ? '#000' : '#fff' }}>{i + 1}</span>}
-                  <button onClick={() => onEdit(g)} className="flex-1 min-w-0 text-left">
-                    <div className="text-[14px] font-semibold truncate">{g.venueName}{done && <span className="ml-1.5 text-[11px] font-semibold text-white/80">· เล่นแล้ว</span>}</div>
-                    <div className="text-[12px] text-white/65 tnum">{g.startTime}–{g.endTime}{i > 0 && ` · ห่างจากงานก่อน ${fmtDur(gs - gigRange(dayGigs[i - 1])[1])}`}{!done && (() => { const x = leaveInfo(g, gigs, settings); return x ? <span className="text-[#FFD60A]"> · ออกก่อน {absToTime(x.at)}</span> : null; })()}</div>
-                  </button>
-                  <button aria-label="นำทางช่วงนี้" onClick={() => openUrl(i === 0 ? mapsPlaceUrl(g) : mapsDirUrl(dayGigs[i - 1], g))} className="w-8 h-8 rounded-full bg-white/10 flex items-center justify-center active:bg-white/20"><Icon name={i === 0 ? 'location_on' : 'alt_route'} size={18} /></button>
-                  <button aria-label="ลงปฏิทิน" onClick={() => openUrl(calendarUrl(g))} className="w-8 h-8 rounded-full bg-white/10 flex items-center justify-center active:bg-white/20"><Icon name="calendar_add_on" size={18} /></button>
-                </div>
+                <React.Fragment key={g.id}>
+                  {x && !x.home && <div className={`flex items-center gap-2 py-0.5 ${x.at < gigRange(dayGigs[i - 1])[1] ? 'text-[#FF6961] font-semibold' : 'text-white/60'} ${done ? 'opacity-50' : ''}`}><Icon name="directions_car" size={15} className="w-5 shrink-0" />ขับ {x.drive} นาที · ออก {absToTime(x.at)}{x.at < gigRange(dayGigs[i - 1])[1] ? ' · ไม่ทัน!' : ''}</div>}
+                  <div className={`flex items-center gap-2 py-1 ${done ? 'opacity-50' : ''} ${g.id === focus.id ? 'font-semibold' : 'text-white/85'}`}>
+                    <span className="w-5 flex justify-center shrink-0">{done ? <Icon name="check" size={15} /> : <span className="w-2.5 h-2.5 rounded-full" style={{ background: g.id === focus.id ? '#FFD60A' : STATUS[g.status].color }} />}</span>
+                    <button onClick={() => onEdit(g)} className="flex-1 min-w-0 text-left truncate">{g.startTime}–{g.endTime} {g.venueName}</button>
+                    <button aria-label="นำทางช่วงนี้" onClick={() => openUrl(i === 0 ? mapsPlaceUrl(g) : mapsDirUrl(dayGigs[i - 1], g))} className="w-7 h-7 rounded-full bg-white/10 flex items-center justify-center active:bg-white/20 shrink-0"><Icon name={i === 0 ? 'location_on' : 'alt_route'} size={16} /></button>
+                  </div>
+                </React.Fragment>
               );
             })}
           </div>
         )}
       </div>
-      <div className="grid grid-cols-2 gap-2.5 px-5 pb-5">
-        <button onClick={() => openUrl(navUrl)} className="h-[54px] rounded-[16px] bg-white text-[#1E1B4B] font-semibold flex flex-col items-center justify-center leading-tight active:scale-[0.98] transition-transform px-2">
+      <div className="px-5 pb-5">
+        <button onClick={() => openUrl(navUrl)} className="w-full h-[54px] rounded-[16px] bg-white text-[#1E1B4B] font-semibold flex flex-col items-center justify-center leading-tight active:scale-[0.98] transition-transform px-2">
           <span className="flex items-center gap-1.5 text-[15px]"><Icon name="near_me" fill size={20} />นำทาง</span>
           <span className="text-[11px] font-medium text-[#1E1B4B]/60 truncate max-w-full">{goHome ? 'กลับบ้าน' : `ไป ${focus.venueName}`}</span>
-        </button>
-        <button onClick={() => openUrl(calendarUrl(focus))} className="h-[54px] rounded-[16px] bg-white/15 text-white font-semibold flex flex-col items-center justify-center leading-tight active:scale-[0.98] transition-transform backdrop-blur">
-          <span className="flex items-center gap-1.5 text-[15px]"><Icon name="event" size={20} />ลงปฏิทิน</span>
-          <span className="text-[11px] font-medium text-white/60">Google Calendar</span>
         </button>
       </div>
     </div>
@@ -1552,35 +1565,17 @@ function TodayWidget({ gigs, now, onEdit, onAdd, onDemo, settings = DEFAULT_SETT
 function MonthlySummary({ gigs, onOpen }) {
   const t = todayStr();
   const ym = t.slice(0, 7);
-  const [y, m] = ym.split('-').map(Number);
   const st = computeStats(gigs.filter((g) => g.date.startsWith(ym)));
   return (
-    <Card className="mx-4 p-5">
-      <button onClick={onOpen} className="w-full text-left">
-        <div className="flex items-center justify-between">
-          <div className="text-[13px] font-semibold text-[#8E8E93] flex items-center gap-1"><Icon name="account_balance_wallet" size={17} />รายได้สุทธิ · {monthLabel(y, m)}</div>
-          <Icon name="chevron_right" className="text-[#C7C7CC]" />
-        </div>
-        <div className="text-[40px] font-bold tracking-tight tnum leading-tight mt-1">{fmtMoney(st.total)}</div>
-        <div className="text-[13px] text-[#8E8E93]">{st.income.length} งาน · {fmtDur(st.minutes)} บนเวที</div>
-      </button>
-      <div className="grid grid-cols-3 gap-2 mt-4">
-        {[
-          { l: 'ค่าตัว', v: st.fee, c: 'text-[#5856D6] dark:text-[#A5A3FF]', i: 'payments' },
-          { l: 'ทิป', v: st.tips, c: 'st-confirmed', i: 'volunteer_activism' },
-          { l: 'ค้างจ่าย', v: st.outstanding, c: 'st-issue', i: 'pending_actions' },
-        ].map((x) => (
-          <div key={x.l} className="rounded-[14px] bg-[#F2F2F7] dark:bg-[#2C2C2E] px-3 py-2.5">
-            <div className={`text-[12px] font-semibold flex items-center gap-1 ${x.c}`}><Icon name={x.i} size={14} />{x.l}</div>
-            <div className="text-[16px] font-bold tnum mt-0.5 truncate">{fmtMoney(x.v)}</div>
-          </div>
-        ))}
-      </div>
-      <div className="mt-3 flex items-center gap-1.5 text-[13px] text-[#8E8E93]">
-        <span className="w-2 h-2 rounded-full bg-[#FFCC00]" />
-        ยอดคาดการณ์ <span className="font-semibold text-black dark:text-white tnum">+{fmtMoney(st.forecast)}</span> จาก {st.pending.length} งานรอคอนเฟิร์ม
-      </div>
-    </Card>
+    <button onClick={onOpen} className="mx-4 mt-4 w-[calc(100%-2rem)] rounded-[14px] bg-white dark:bg-[#1C1C1E] px-4 py-3 flex items-center gap-2 text-left active:opacity-70">
+      <Icon name="account_balance_wallet" size={19} className="text-[#5856D6] dark:text-[#A5A3FF] shrink-0" />
+      <span className="flex-1 min-w-0 text-[14px] tnum truncate">
+        <span className="text-[#8E8E93]">{TH_MONTHS_SHORT[+ym.slice(5) - 1]} รายได้ </span><b>{fmtMoney(st.total)}</b>
+        {st.outstanding > 0 && <><span className="text-[#8E8E93]"> · ค้างจ่าย </span><b className="st-issue">{fmtMoney(st.outstanding)}</b></>}
+        {st.forecast > 0 && <span className="text-[#8E8E93]"> · รอ +{fmtMoney(st.forecast)}</span>}
+      </span>
+      <Icon name="chevron_right" className="text-[#C7C7CC] shrink-0" />
+    </button>
   );
 }
 
@@ -1620,9 +1615,9 @@ function IssueAlerts({ gigs, now, onResolve, onEdit }) {
   );
 }
 
-function HomeView({ gigs, now, theme, setTheme, onAdd, onEdit, onDemo, goTab, user, sync, onAccount, onResolveIssue, settings = DEFAULT_SETTINGS }) {
+function HomeView({ gigs, now, theme, setTheme, onAdd, onEdit, onDemo, goTab, user, sync, onAccount, onResolveIssue, settings = DEFAULT_SETTINGS, profiles = {} }) {
   const today = todayStr();
-  const upcoming = gigs.filter((g) => g.status !== 'cancelled' && gigRange(g)[1] > now && g.date !== today).sort(cmpGig).slice(0, 6);
+  const upcoming = gigs.filter((g) => g.status !== 'cancelled' && gigRange(g)[1] > now && g.date !== today).sort(cmpGig).slice(0, 3);
   const hour = new Date().getHours();
   const greet = hour < 5 ? 'ดึกแล้ว พักผ่อนบ้างนะ 🌙' : hour < 12 ? 'สวัสดีตอนเช้า ☀️' : hour < 17 ? 'สวัสดีตอนบ่าย 🎵' : 'คืนนี้ร็อกให้สุด 🎸';
   return (
@@ -1633,16 +1628,22 @@ function HomeView({ gigs, now, theme, setTheme, onAdd, onEdit, onDemo, goTab, us
       </>} />
       <div className="px-5 pb-3 flex items-center justify-between gap-2">
         <span className="text-[15px] text-[#8E8E93] truncate">{user?.displayName ? `${greet.replace(/ [^ ]+$/, '')} คุณ${user.displayName.split(' ')[0]} ${greet.split(' ').pop()}` : greet}</span>
-        {user && <SyncBadge state={sync.state} dirty={sync.dirty} onClick={() => sync.syncNow(true)} />}
+        {user && (sync.state === 'error' || sync.state === 'offline' || (sync.state === 'needs-auth' && sync.dirty)) && <SyncBadge state={sync.state} dirty={sync.dirty} onClick={() => sync.syncNow(true)} />}
       </div>
       <IssueAlerts gigs={gigs} now={now} onResolve={onResolveIssue} onEdit={onEdit} />
-      <TodayWidget gigs={gigs} now={now} onEdit={onEdit} onAdd={onAdd} onDemo={onDemo} settings={settings} />
-      <SectionTitle>สรุปเดือนนี้</SectionTitle>
+      <TodayWidget gigs={gigs} now={now} onEdit={onEdit} onAdd={onAdd} onDemo={onDemo} settings={settings} profiles={profiles} />
       <MonthlySummary gigs={gigs} onOpen={() => goTab('finance')} />
       <SectionTitle right={<button onClick={() => goTab('schedule')} className="text-[15px] text-[#5856D6] dark:text-[#A5A3FF] font-medium">ดูทั้งหมด</button>}>คิวงานถัดไป</SectionTitle>
       <Card className="mx-4 overflow-hidden">
         {upcoming.length ? upcoming.map((g, i) => (
-          <React.Fragment key={g.id}>{i > 0 && <Sep />}<GigRow gig={g} now={now} onClick={() => onEdit(g)} /></React.Fragment>
+          <React.Fragment key={g.id}>{i > 0 && <Sep />}
+            <button onClick={() => onEdit(g)} className="w-full flex items-center gap-2 px-4 py-3 text-left text-[14px] tnum active:bg-black/[0.04] dark:active:bg-white/[0.06]">
+              <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: STATUS[g.status].color }} />
+              <span className="text-[#8E8E93] shrink-0 w-[74px]">{relDay(g.date)}</span>
+              <span className="flex-1 min-w-0 truncate font-semibold">{g.venueName}</span>
+              {(() => { const x = leaveInfo(g, gigs, settings); return x ? <span className="text-[#5856D6] dark:text-[#A5A3FF] shrink-0">ออก {absToTime(x.at)}</span> : <span className="text-[#8E8E93] shrink-0">{g.startTime}</span>; })()}
+            </button>
+          </React.Fragment>
         )) : <div className="py-8 text-center text-[#8E8E93] text-[15px]">ไม่มีคิวงานล่วงหน้า</div>}
       </Card>
     </div>
@@ -3322,6 +3323,7 @@ function DrawerRow({ icon, color, label, sub, onClick, destructive, right, badge
   );
 }
 function Drawer({ onClose, user, sync, issueCount, venueCount, settings, install, update, onSettings, onVenues, onInstall, onIssues, onSignOut, onDeleteAccount, onGoogleSetup, toast }) {
+  useBackClose(onClose);
   useEffect(() => {
     const prev = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
@@ -3490,6 +3492,23 @@ function App({ user = null, onSignedOut = () => {} }) {
     clearTimeout(toastTimer.current);
     setToastState({ msg, icon, id: uid() });
     toastTimer.current = setTimeout(() => setToastState(null), 2400);
+  }, []);
+
+  // ย้อนกลับ: ปิดหน้าต่างบนสุด → กลับแท็บหน้าหลัก → ที่หน้าหลักกดซ้ำภายใน 2 วิ. ถึงออกจากแอป
+  const tabRef = useRef(tab);
+  tabRef.current = tab;
+  useEffect(() => {
+    let lastBack = 0;
+    history.pushState({ gigflow: 1 }, '');
+    const onPop = () => {
+      if (backStack.length) backStack[backStack.length - 1]();
+      else if (tabRef.current !== 'home') setTab('home');
+      else if (Date.now() - lastBack < 2000) { history.back(); return; }
+      else { lastBack = Date.now(); toast('กดย้อนกลับอีกครั้งเพื่อออกจากแอป', 'logout'); }
+      history.pushState({ gigflow: 1 }, '');
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
   }, []);
 
   const sync = useDriveSync(user, acct && acct.meta, gigs, setGigs, venues, setVenues, settings, setSettings, toast);
@@ -4062,7 +4081,7 @@ function App({ user = null, onSignedOut = () => {} }) {
             <Icon name="system_update" size={17} />มีอัปเดตใหม่ v{update.latest} — แตะเพื่อโหลด
           </button>
         )}
-        {tab === 'home' && <HomeView gigs={gigs} now={now} theme={theme} setTheme={setTheme} onAdd={openCreate} onEdit={openDetail} onDemo={loadDemo} goTab={setTab} user={user} sync={sync} onAccount={() => setDrawerOpen(true)} onResolveIssue={resolveIssue} settings={settings} />}
+        {tab === 'home' && <HomeView gigs={gigs} now={now} theme={theme} setTheme={setTheme} onAdd={openCreate} onEdit={openDetail} onDemo={loadDemo} goTab={setTab} user={user} sync={sync} onAccount={() => setDrawerOpen(true)} onResolveIssue={resolveIssue} settings={settings} profiles={profiles} />}
         {tab === 'schedule' && <ScheduleView gigs={gigs} now={now} theme={theme} setTheme={setTheme} onAdd={openCreate} onEdit={openDetail} onLineShare={handleLineShare} onManageRegular={openRenew} onSetLegTime={setLegTime} settings={settings} />}
         {tab === 'finance' && <FinanceView gigs={gigs} now={now} theme={theme} setTheme={setTheme} onEdit={openDetail} onMarkPaid={markPaid} onBatch={() => setBatchOpen(true)} onExport={handleExport} onImport={handleImport} onDemo={loadDemo} onClear={clearAll} user={user} openPastCount={openPast.length} onClosePast={askClosePast} />}
       </main>
