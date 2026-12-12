@@ -17,7 +17,7 @@
 <script>
   /* ===================== เวอร์ชันแอป =====================
      เปลี่ยนเลขนี้ทุกครั้งที่ deploy เวอร์ชันใหม่ — แอปที่เปิดค้างไว้จะเห็นแถบ "มีอัปเดตใหม่" */
-  window.GIGFLOW_VERSION = '1.14.1';
+  window.GIGFLOW_VERSION = '1.15.0';
   window.GIGFLOW_BUILD_DATE = '2026-12-12';
 
   /* เก็บ event ติดตั้งแอป (Chrome/Android/คอมพิวเตอร์) ไว้ใช้กับปุ่ม "ติดตั้งแอป" ในเมนู */
@@ -1150,6 +1150,50 @@ const Icon = ({ name, fill, className = '', size, style }) => (
   <span className={`material-symbols-rounded ${fill ? 'ms-fill' : ''} ${className}`} style={{ ...(size ? { fontSize: size } : {}), ...style }} aria-hidden="true">{name}</span>
 );
 const Card = ({ children, className = '', ...rest }) => <div {...rest} className={`bg-white dark:bg-[#1C1C1E] rounded-[20px] ${className}`}>{children}</div>;
+/** ปัดซ้าย/ขวาเปลี่ยนหน้า (เดือน/ปี): เนื้อหาเลื่อนตามนิ้ว → ปล่อยแล้วเลื่อนออก แล้วหน้าใหม่เลื่อนเข้า — ใช้ go(±1) กับปุ่มลูกศรได้ด้วย */
+function useSwipePager(onMove) {
+  const ref = useRef(null), touch = useRef(null), busy = useRef(false), move = useRef(onMove);
+  move.current = onMove;
+  const [pos, setPos] = useState({ x: 0, anim: false });
+  const W = () => (ref.current ? ref.current.offsetWidth : 320);
+  const go = (d) => {
+    if (busy.current) return;
+    if (window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches) { move.current(d); return; }
+    busy.current = true;
+    setPos({ x: d > 0 ? -W() : W(), anim: true });                      // หน้าเดิมเลื่อนออก
+    setTimeout(() => {
+      move.current(d);
+      setPos({ x: (d > 0 ? 1 : -1) * W() * 0.4, anim: false });          // หน้าใหม่วางรอไว้อีกฝั่ง
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        setPos({ x: 0, anim: true });                                     // แล้วเลื่อนเข้า
+        setTimeout(() => { busy.current = false; }, 240);
+      }));
+    }, 170);
+  };
+  const end = () => {
+    const s0 = touch.current; touch.current = null;
+    if (!s0 || s0.lock !== 'h') return;
+    if (Math.abs(s0.dx) > W() * 0.18) go(s0.dx < 0 ? 1 : -1);
+    else setPos({ x: 0, anim: true });                                    // ปัดไม่ถึง → เด้งกลับ
+  };
+  const bind = {
+    onTouchStart: (e) => { if (busy.current) return; const t0 = e.touches[0]; touch.current = { x: t0.clientX, y: t0.clientY, dx: 0, lock: null }; },
+    onTouchMove: (e) => {
+      const s0 = touch.current; if (!s0) return;
+      const t1 = e.touches[0], dx = t1.clientX - s0.x, dy = t1.clientY - s0.y;
+      if (!s0.lock && Math.abs(dx) + Math.abs(dy) > 8) s0.lock = Math.abs(dx) > Math.abs(dy) * 1.2 ? 'h' : 'v'; // แนวตั้ง = เลื่อนหน้าปกติ
+      if (s0.lock === 'h') { s0.dx = dx; setPos({ x: dx, anim: false }); }
+    },
+    onTouchEnd: end,
+    onTouchCancel: end,
+  };
+  const style = {
+    transform: `translateX(${pos.x}px)`,
+    opacity: 1 - Math.min(Math.abs(pos.x) / W(), 1) * 0.6,
+    transition: pos.anim ? 'transform 220ms cubic-bezier(.2,.8,.2,1), opacity 220ms' : 'none',
+  };
+  return { ref, bind, style, go };
+}
 const SectionTitle = ({ children, right }) => (
   <div className="flex items-end justify-between px-5 mt-7 mb-2">
     <h2 className="text-[20px] font-bold tracking-tight">{children}</h2>
@@ -1667,14 +1711,7 @@ function ScheduleView({ gigs, now, theme, setTheme, onEdit, onAdd, onLineShare, 
   const [view, setView] = useState('calendar');
   const [filter, setFilter] = useState('all');
   const [filterOpen, setFilterOpen] = useState(false);
-  const swipe = useRef(null);
-  // ปัดซ้าย/ขวาบนปฏิทินเพื่อเปลี่ยนเดือน (แนวนอนต้องมากกว่าแนวตั้ง กันชนกับการเลื่อนหน้าขึ้นลง)
-  const onTouchStart = (e) => { const t0 = e.touches[0]; swipe.current = { x: t0.clientX, y: t0.clientY }; };
-  const onTouchEnd = (e) => {
-    const s0 = swipe.current; swipe.current = null; if (!s0) return;
-    const t1 = e.changedTouches[0], dx = t1.clientX - s0.x, dy = t1.clientY - s0.y;
-    if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) moveMonth(dx < 0 ? 1 : -1);
-  };
+  const pager = useSwipePager((d) => moveMonth(d)); // ปัดซ้าย/ขวาบนปฏิทินเพื่อเปลี่ยนเดือน
   const [cursor, setCursor] = useState(() => ({ y: +t.slice(0, 4), m: +t.slice(5, 7) }));
   const [selected, setSelected] = useState(t);
   const ym = `${cursor.y}-${pad(cursor.m)}`;
@@ -1704,9 +1741,9 @@ function ScheduleView({ gigs, now, theme, setTheme, onEdit, onAdd, onLineShare, 
           <Icon name="content_copy" size={20} />ก๊อปปี้คิวงานส่ง LINE
         </button>
         <div className="flex items-center justify-between">
-          <button onClick={() => moveMonth(-1)} aria-label="เดือนก่อน" className="w-9 h-9 rounded-full flex items-center justify-center text-[#5856D6] dark:text-[#A5A3FF] active:bg-black/5"><Icon name="chevron_left" size={26} /></button>
+          <button onClick={() => pager.go(-1)} aria-label="เดือนก่อน" className="w-9 h-9 rounded-full flex items-center justify-center text-[#5856D6] dark:text-[#A5A3FF] active:bg-black/5"><Icon name="chevron_left" size={26} /></button>
           <button onClick={goToday} className="text-[17px] font-semibold">{monthLabel(cursor.y, cursor.m)}{ym !== t.slice(0, 7) && <span className="ml-2 text-[13px] text-[#5856D6] dark:text-[#A5A3FF]">กลับวันนี้</span>}</button>
-          <button onClick={() => moveMonth(1)} aria-label="เดือนถัดไป" className="w-9 h-9 rounded-full flex items-center justify-center text-[#5856D6] dark:text-[#A5A3FF] active:bg-black/5"><Icon name="chevron_right" size={26} /></button>
+          <button onClick={() => pager.go(1)} aria-label="เดือนถัดไป" className="w-9 h-9 rounded-full flex items-center justify-center text-[#5856D6] dark:text-[#A5A3FF] active:bg-black/5"><Icon name="chevron_right" size={26} /></button>
         </div>
         {(() => {
           const opts = [{ k: 'all', l: 'ทั้งหมด', c: null }, ...STATUS_ORDER.map((k) => ({ k, l: STATUS[k].label, c: STATUS[k].color }))]
@@ -1760,7 +1797,8 @@ function ScheduleView({ gigs, now, theme, setTheme, onEdit, onAdd, onLineShare, 
         </div>
       ) : (
         <div className="mt-3">
-          <Card className="mx-4 p-3 touch-pan-y" onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
+          <Card className="mx-4 p-3 touch-pan-y overflow-hidden" {...pager.bind}>
+            <div ref={pager.ref} style={pager.style}>
             <div className="grid grid-cols-7 mb-1">
               {TH_DAYS_MINI.map((d, i) => <div key={d} className={`text-center text-[12px] font-semibold py-1 ${i === 0 ? 'text-[#FF3B30]/80' : 'text-[#8E8E93]'}`}>{d}</div>)}
             </div>
@@ -1778,6 +1816,7 @@ function ScheduleView({ gigs, now, theme, setTheme, onEdit, onAdd, onLineShare, 
                   </button>
                 );
               })}
+            </div>
             </div>
           </Card>
           <div className="px-5 pt-4 pb-1.5 flex items-center justify-between">
@@ -1858,6 +1897,7 @@ function FinanceView({ gigs, now, theme, setTheme, onEdit, onMarkPaid, onBatch, 
     let m = c.m + d, y = c.y; if (m < 1) { m = 12; y--; } if (m > 12) { m = 1; y++; } return { y, m };
   });
   const fileRef = useRef(null);
+  const pager = useSwipePager(move); // ปัดสรุปรายได้ซ้าย/ขวาเพื่อเปลี่ยนเดือน/ปี
 
   return (
     <div className="page-pad">
@@ -1882,13 +1922,14 @@ function FinanceView({ gigs, now, theme, setTheme, onEdit, onMarkPaid, onBatch, 
       <div className="px-4 space-y-3">
         <Segmented value={mode} onChange={setMode} options={[{ value: 'month', label: 'รายเดือน' }, { value: 'year', label: 'รายปี' }]} />
         <div className="flex items-center justify-between">
-          <button onClick={() => move(-1)} aria-label="ก่อนหน้า" className="w-9 h-9 rounded-full flex items-center justify-center text-[#5856D6] dark:text-[#A5A3FF]"><Icon name="chevron_left" size={26} /></button>
+          <button onClick={() => pager.go(-1)} aria-label="ก่อนหน้า" className="w-9 h-9 rounded-full flex items-center justify-center text-[#5856D6] dark:text-[#A5A3FF]"><Icon name="chevron_left" size={26} /></button>
           <div className="text-[17px] font-semibold">{mode === 'month' ? monthLabel(cur.y, cur.m) : `ปี ${cur.y + 543}`}</div>
-          <button onClick={() => move(1)} aria-label="ถัดไป" className="w-9 h-9 rounded-full flex items-center justify-center text-[#5856D6] dark:text-[#A5A3FF]"><Icon name="chevron_right" size={26} /></button>
+          <button onClick={() => pager.go(1)} aria-label="ถัดไป" className="w-9 h-9 rounded-full flex items-center justify-center text-[#5856D6] dark:text-[#A5A3FF]"><Icon name="chevron_right" size={26} /></button>
         </div>
       </div>
 
-      <Card className="mx-4 mt-2 p-5">
+      <Card className="mx-4 mt-2 p-5 touch-pan-y overflow-hidden" {...pager.bind}>
+        <div ref={pager.ref} style={pager.style}>
         <div className="text-[13px] font-semibold text-[#8E8E93]">รายได้สุทธิ (ค่าตัว + ทิป)</div>
         <div className="text-[40px] font-bold tracking-tight tnum leading-tight">{fmtMoney(st.total)}</div>
         <div className="grid grid-cols-2 gap-2 mt-4">
@@ -1907,6 +1948,7 @@ function FinanceView({ gigs, now, theme, setTheme, onEdit, onMarkPaid, onBatch, 
           ))}
         </div>
         <div className="text-[11px] text-[#8E8E93] mt-3 leading-snug">* รายได้ = ค่าตัวของฉัน + ทิปรายคน (ทิปรวม ÷ จำนวนสมาชิก ปัดลงเป็นบาท) · นับจากงาน “คอนเฟิร์ม” และ “ติดปัญหา” · งาน “รอคอนเฟิร์ม” แสดงเป็นยอดคาดการณ์ · ไม่นับงาน “แคนเซิล”</div>
+        </div>
       </Card>
 
       <BreakdownTable title="สัดส่วนตามประเภทงาน" icon="category" rows={byType} emptyText="ยังไม่มีรายได้ในช่วงนี้" />
