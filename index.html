@@ -17,8 +17,8 @@
 <script>
   /* ===================== เวอร์ชันแอป =====================
      เปลี่ยนเลขนี้ทุกครั้งที่ deploy เวอร์ชันใหม่ — แอปที่เปิดค้างไว้จะเห็นแถบ "มีอัปเดตใหม่" */
-  window.GIGFLOW_VERSION = '1.14.0';
-  window.GIGFLOW_BUILD_DATE = '2026-12-01';
+  window.GIGFLOW_VERSION = '1.14.1';
+  window.GIGFLOW_BUILD_DATE = '2026-12-12';
 
   /* เก็บ event ติดตั้งแอป (Chrome/Android/คอมพิวเตอร์) ไว้ใช้กับปุ่ม "ติดตั้งแอป" ในเมนู */
   window.addEventListener('beforeinstallprompt', function (e) {
@@ -620,11 +620,13 @@ function placeQuery(g) {
   const r = resolveMapRef(t, null);
   return r.address || g.venueName;
 }
-const mapsPlaceUrl = (g) => (isHttpUrl(g.mapsUrl) && !findPlusCode(g.mapsUrl) ? g.mapsUrl.trim() : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(placeQuery(g))}`);
+// ปุ่มนำทาง/เปิดแผนที่: ค้นด้วยชื่อร้าน (Plus Code ใช้คำนวณเวลาเดินทางเท่านั้น) — ยกเว้นบ้าน (isHome) ใช้ตำแหน่งที่ตั้งไว้
+const navQuery = (g) => (g.isHome ? placeQuery(g) : g.venueName);
+const mapsPlaceUrl = (g) => `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(navQuery(g))}`;
 function mapsDirUrl(from, to) {
   const p = new URLSearchParams({ api: '1' });
-  if (from) p.set('origin', placeQuery(from));
-  p.set('destination', placeQuery(to));
+  if (from) p.set('origin', navQuery(from));
+  p.set('destination', navQuery(to));
   p.set('travelmode', 'driving');
   return `https://www.google.com/maps/dir/?${p.toString()}`;
 }
@@ -1491,7 +1493,7 @@ function TodayWidget({ gigs, now, onEdit, onAdd, onDemo, settings = DEFAULT_SETT
   // นำทางจากตำแหน่งปัจจุบันไปร้านที่กำลังจะเล่น (focus = งานแรกที่ยังไม่จบ → งานที่เล่นแล้วถูกข้ามไปเอง)
   // เล่นร้านสุดท้ายจบแล้ว → นำทางกลับบ้าน (ถ้าตั้งตำแหน่งบ้านไว้)
   const goHome = isNowDay && now >= gigRange(dayGigs[dayGigs.length - 1])[1] && !!settings.homeMapsUrl.trim();
-  const navUrl = !goHome ? mapsDirUrl(null, focus) : isShortMapsLink(settings.homeMapsUrl) ? settings.homeMapsUrl.trim() : mapsDirUrl(null, { venueName: 'บ้าน', mapsUrl: settings.homeMapsUrl });
+  const navUrl = !goHome ? mapsDirUrl(null, focus) : isShortMapsLink(settings.homeMapsUrl) ? settings.homeMapsUrl.trim() : mapsDirUrl(null, { venueName: 'บ้าน', mapsUrl: settings.homeMapsUrl, isHome: true });
   const focusLeave = leaveInfo(focus, gigs, settings);
 
   // ตัวใหญ่สุด = สิ่งที่ต้องทำถัดไป: เวลาออกเดินทาง → กำลังเล่น → จบแล้ว
